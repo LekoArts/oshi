@@ -1,3 +1,4 @@
+import { count } from '../server/metrics';
 import { randomUUID } from 'node:crypto';
 import type { Client, InStatement } from '@libsql/client';
 import { writeTransaction } from '../auth/store';
@@ -144,6 +145,7 @@ interface LibrarySyncOptions {
 interface SyncState {
   version: number;
   hasSnapshot: boolean;
+  episodeDates: boolean;
   syncedAt: number;
   /** Bumped by every write through this server. */
   dirtyGen: number;
@@ -172,12 +174,13 @@ export class LibrarySync {
    * A snapshot synced within `maxAgeMs` (default FRESH_MS) is served without any upstream call; `maxAgeMs: 0`
    * forces the activities check. `syncedAt` is when the served snapshot was last confirmed against Simkl.
    */
-  async sync(simklUserId: number, request: SyncRequest, o: { maxAgeMs?: number } = {}): Promise<SyncResult> {
+  async sync(simklUserId: number, request: SyncRequest, o: { maxAgeMs?: number; episodeDates?: boolean; tracingContext?: RequestOptions['tracingContext'] } = {}): Promise<SyncResult> {
     const maxAge = o.maxAgeMs ?? FRESH_MS;
     // Fresh = synced within maxAge and not invalidated by a write since the activities read it was built from.
     const isFresh = (s: SyncState) =>
-      s.hasSnapshot && maxAge > 0 && s.cleanGen === s.dirtyGen && s.syncedAt > this.now() - maxAge;
+      s.hasSnapshot && (!o.episodeDates || s.episodeDates) && maxAge > 0 && s.cleanGen === s.dirtyGen && s.syncedAt > this.now() - maxAge;
     const first = await this.state(simklUserId);
+    count(o.tracingContext?.currentSpan, isFresh(first) ? 'snapshotHits' : 'snapshotMisses');
     if (isFresh(first)) return { stale: false, syncedAt: first.syncedAt };
 
     const holder = randomUUID();
@@ -188,10 +191,10 @@ export class LibrarySync {
         await this.sleep(POLL_MS);
         const s = await this.state(simklUserId);
         // Another worker committed a clean snapshot while we waited: it is current.
-        if (s.version > first.version && s.hasSnapshot && s.cleanGen === s.dirtyGen) return { stale: false, syncedAt: s.syncedAt };
+        if (s.version > first.version && s.hasSnapshot && (!o.episodeDates || s.episodeDates) && s.cleanGen === s.dirtyGen) return { stale: false, syncedAt: s.syncedAt };
         lease = await this.acquire(simklUserId, holder);
       }
-      if (!lease) return this.served(simklUserId);
+      if (!lease) return this.served(simklUserId, o.episodeDates);
     }
 
     try {
@@ -207,20 +210,24 @@ export class LibrarySync {
       if (!isActivities(activities)) throw new LibraryShapeError('activities');
       const prev = lease.activities;
       const changes: Changes = { replace: {}, upserts: {}, keep: {}, ratings: [] };
-      if (prev === null) {
-        for (const type of LIBRARY_TYPES) changes.replace[type] = await this.pull(request, type, {});
+      // Upgrade once on demand; subsequent deltas must preserve recorded episode dates.
+      const episodeDates = lease.episodeDates || !!o.episodeDates;
+      const extra: Record<string, string> = episodeDates
+        ? { extended: 'full', episode_watched_at: 'yes', include_all_episodes: 'original' } : {};
+      if (prev === null || (episodeDates && !lease.episodeDates)) {
+        for (const type of LIBRARY_TYPES) changes.replace[type] = await this.pull(request, type, extra);
       } else if (prev.all !== activities.all) {
-        await this.collectDeltas(request, prev, activities, changes);
+        await this.collectDeltas(request, prev, activities, changes, extra);
       }
       await this.o.beforeCommit?.();
-      const committed = await this.commit(simklUserId, holder, lease.version, lease.dirtyGen, activities, changes);
+      const committed = await this.commit(simklUserId, holder, lease.version, lease.dirtyGen, activities, changes, episodeDates);
       if (committed) {
         // A write that landed mid-sync left the snapshot dirty: what this sync read may predate it.
         const after = await this.state(simklUserId);
         return { stale: after.dirtyGen > after.cleanGen, syncedAt: after.syncedAt };
       }
       // Fenced out: a newer worker owns the snapshot now and ours is discarded.
-      return this.served(simklUserId);
+      return this.served(simklUserId, o.episodeDates);
     } catch (err) {
       await this.release(simklUserId, holder);
       throw err;
@@ -228,9 +235,9 @@ export class LibrarySync {
   }
 
   /** The existing snapshot served as is (another worker owns the sync), or "still loading" when there is none. */
-  private async served(simklUserId: number): Promise<SyncResult> {
+  private async served(simklUserId: number, episodeDates?: boolean): Promise<SyncResult> {
     const s = await this.state(simklUserId);
-    if (s.hasSnapshot) return { stale: true, syncedAt: s.syncedAt };
+    if (s.hasSnapshot && (!episodeDates || s.episodeDates)) return { stale: true, syncedAt: s.syncedAt };
     throw new LibraryLoadingError();
   }
 
@@ -274,9 +281,10 @@ export class LibrarySync {
   }
 
   /** Rows of the user's snapshot, newest additions first. */
-  async items(simklUserId: number, filter: { type?: LibraryType; status?: string } = {}): Promise<LibraryRow[]> {
+  async items(simklUserId: number, filter: { type?: LibraryType; status?: string; id?: number } = {}): Promise<LibraryRow[]> {
     const where = ['simkl_user_id = ?'];
     const args: (string | number)[] = [simklUserId];
+    if (filter.id) where.push('simkl_id = ?') && args.push(filter.id);
     if (filter.type) where.push('type = ?') && args.push(filter.type);
     if (filter.status) where.push('status = ?') && args.push(filter.status);
     const rs = await this.o.db.execute({
@@ -300,7 +308,7 @@ export class LibrarySync {
   private async state(simklUserId: number): Promise<SyncState> {
     const row = (
       await this.o.db.execute({
-        sql: 'SELECT version, activities_json, synced_at, dirty_gen, clean_gen FROM library_sync WHERE simkl_user_id = ?',
+        sql: 'SELECT version, activities_json, synced_at, dirty_gen, clean_gen, episode_dates FROM library_sync WHERE simkl_user_id = ?',
         args: [simklUserId],
       })
     ).rows[0];
@@ -308,6 +316,7 @@ export class LibrarySync {
       version: Number(row?.version ?? 0),
       hasSnapshot: row?.activities_json != null,
       syncedAt: Number(row?.synced_at ?? 0),
+      episodeDates: Number(row?.episode_dates) === 1,
       dirtyGen: Number(row?.dirty_gen ?? 0),
       cleanGen: Number(row?.clean_gen ?? 0),
     };
@@ -320,13 +329,14 @@ export class LibrarySync {
       await this.o.db.execute({
         sql: `UPDATE library_sync SET lease_holder = ?, lease_until = ?
               WHERE simkl_user_id = ? AND (lease_until IS NULL OR lease_until < ?)
-              RETURNING version, activities_json, dirty_gen`,
+              RETURNING version, activities_json, dirty_gen, episode_dates`,
         args: [holder, now + LEASE_MS, simklUserId, now],
       })
     ).rows[0];
     if (!row) return null;
     return {
       version: Number(row.version),
+      episodeDates: Number(row?.episode_dates) === 1,
       dirtyGen: Number(row.dirty_gen),
       activities: row.activities_json == null ? null : (JSON.parse(String(row.activities_json)) as Activities),
     };
@@ -336,14 +346,14 @@ export class LibrarySync {
    * guides/sync step 3: compare bucket by bucket and call only what moved, every `date_from` being the saved
    * snapshot's top-level `all`, passed exactly as Simkl returned it.
    */
-  private async collectDeltas(request: SyncRequest, prev: Activities, next: Activities, changes: Changes) {
+  private async collectDeltas(request: SyncRequest, prev: Activities, next: Activities, changes: Changes, extra: Record<string, string>) {
     // Exactly as Simkl returned it; null on a brand-new account, where leaving date_from off returns everything.
     const from = typeof prev.all === 'string' ? prev.all : undefined;
     const since: Record<string, string> = from ? { date_from: from } : {};
     const moved = (t: LibraryType, field: string) => ts(prev, t, field) !== ts(next, t, field);
 
     const listMoved = LIBRARY_TYPES.filter(t => STATUS_BUCKETS.some(b => moved(t, b)));
-    if (listMoved.length) Object.assign(changes.upserts, await this.pullTypes(request, listMoved, since));
+    if (listMoved.length) Object.assign(changes.upserts, await this.pullTypes(request, listMoved, { ...since, ...extra }));
 
     const removedMoved = LIBRARY_TYPES.filter(t => moved(t, 'removed_from_list'));
     if (removedMoved.length) {
@@ -410,24 +420,26 @@ export class LibrarySync {
     return out;
   }
 
-  private async commit(simklUserId: number, holder: string, version: number, gen: number, activities: Activities, c: Changes) {
+  private async commit(simklUserId: number, holder: string, version: number, gen: number, activities: Activities, c: Changes, episodeDates: boolean) {
     return writeTransaction(this.o.db, async tx => {
       const fence = await tx.execute({
         sql: `UPDATE library_sync SET version = version + 1, lease_holder = NULL, lease_until = NULL, activities_json = ?, synced_at = ?,
-              clean_gen = ? WHERE simkl_user_id = ? AND lease_holder = ? AND version = ?`,
-        args: [JSON.stringify(activities), this.now(), gen, simklUserId, holder, version],
+              clean_gen = ?, episode_dates = ? WHERE simkl_user_id = ? AND lease_holder = ? AND version = ?`,
+        args: [JSON.stringify(activities), this.now(), gen, Number(episodeDates), simklUserId, holder, version],
       });
       if (fence.rowsAffected !== 1) {
         await tx.rollback();
         return false;
       }
-      const upsert = (type: LibraryType, e: Json): InStatement | undefined => {
+      const upsert = (type: LibraryType, e: Json, ratingOnly = false): InStatement | undefined => {
         const id = entryId(e);
         if (id === undefined) return undefined;
         const rating = typeof e.user_rating === 'number' ? e.user_rating : null;
         return {
           sql: `INSERT INTO library_items (simkl_user_id, type, simkl_id, status, data_json, user_rating) VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT (simkl_user_id, type, simkl_id) DO UPDATE SET status = excluded.status, data_json = excluded.data_json,
+                ON CONFLICT (simkl_user_id, type, simkl_id) DO UPDATE SET status = excluded.status, data_json = ${ratingOnly && episodeDates
+                  ? `json_set(library_items.data_json, '$.user_rating', excluded.user_rating, '$.status', excluded.status)`
+                  : 'excluded.data_json'},
                 user_rating = excluded.user_rating`,
           args: [simklUserId, type, id, typeof e.status === 'string' ? e.status : null, JSON.stringify(e), rating],
         };
@@ -438,10 +450,10 @@ export class LibrarySync {
         for (const e of list) stmts.push(upsert(type, e));
       }
       for (const [type, list] of Object.entries(c.upserts) as [LibraryType, Json[]][]) for (const e of list) stmts.push(upsert(type, e));
-      // Each ratings row is the item's full watchlist entry: merge it whole; a row without a status only carries the rating.
+      // Ratings don't include recorded episode dates. Preserve hydrated snapshots on conflict.
       const merges: (InStatement | undefined)[] = c.ratings.map(({ type, entry }) => {
         const rating = typeof entry.user_rating === 'number' ? entry.user_rating : null;
-        if (typeof entry.status === 'string') return upsert(type, { ...entry, user_rating: rating });
+        if (typeof entry.status === 'string') return upsert(type, { ...entry, user_rating: rating }, true);
         const id = entryId(entry);
         return id === undefined
           ? undefined

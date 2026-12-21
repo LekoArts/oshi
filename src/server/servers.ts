@@ -5,6 +5,7 @@ import { libraryChangedEvent, LIBRARY_CHANGED, type EventDeps } from '../events/
 import { calendarTool } from '../tools/read/calendar';
 import { discoverTool } from '../tools/read/discover';
 import { getItemTool } from '../tools/read/get-item';
+import { historyTool } from '../tools/read/history';
 import { libraryTool } from '../tools/read/library';
 import { listsTool, profileTool } from '../tools/read/lists-profile';
 import { searchTool } from '../tools/read/search';
@@ -28,10 +29,15 @@ interface ServerDeps extends EventDeps {
 
 export function readTools(deps: ToolDeps, writeConnection = false) {
   return {
+    simkl_show_calendar: calendarTool(deps, true),
+    simkl_show_item: getItemTool(deps, true),
+    simkl_show_library: libraryTool(deps, writeConnection, true),
+    simkl_show_list: listsTool(deps, true),
     simkl_search: searchTool(deps),
     simkl_get_item: getItemTool(deps),
     simkl_discover: discoverTool(deps),
     simkl_calendar: calendarTool(deps),
+    simkl_get_watch_history: historyTool(deps),
     simkl_get_library: libraryTool(deps, writeConnection),
     simkl_get_lists: listsTool(deps),
     simkl_get_profile: profileTool(deps),

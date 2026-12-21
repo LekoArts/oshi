@@ -219,11 +219,11 @@ describe('read tools', () => {
     expect(text).toContain('https://simkl.com/movies/1/');
   });
 
-  it('read server tools/list: exactly the 7 read tools, all readOnlyHint', async () => {
+  it('read server tools/list: only the expected read tools, all readOnlyHint', async () => {
     const h = await setup();
     const server = new MCPServer({ id: 'simkl', name: 'simkl', version: '1.0.0', tools: h.tools });
     const listed = Object.values(server.tools()) as { id: string; mcp?: { annotations?: { readOnlyHint?: boolean; openWorldHint?: boolean } } }[];
-    expect(listed.map(t => t.id).sort()).toEqual(['simkl_calendar', 'simkl_discover', 'simkl_get_item', 'simkl_get_library', 'simkl_get_lists', 'simkl_get_profile', 'simkl_search']);
+    expect(listed.map(t => t.id).sort()).toEqual(['simkl_calendar', 'simkl_discover', 'simkl_get_item', 'simkl_get_library', 'simkl_get_lists', 'simkl_get_profile', 'simkl_get_watch_history', 'simkl_search', 'simkl_show_calendar', 'simkl_show_item', 'simkl_show_library', 'simkl_show_list']);
     for (const t of listed) expect(t.mcp?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
   });
 
@@ -309,4 +309,59 @@ it('serves compact and full list results from the same unmodified cache entry', 
   expect(JSON.stringify(compact)).not.toContain('private');
   expect(JSON.stringify(compact).length).toBeLessThan(JSON.stringify(full).length / 2);
   expect(full.results).toMatchObject({ items: [item] });
+});
+
+it('upgrades a warm snapshot once, filters recorded episodes on a DST day and reuses them', async () => {
+  const h = await setup();
+  await exec(h, 'simkl_get_library', { action: 'items' });
+  h.reset();
+  h.route({ 'GET /sync/all-items/{type}/{status}': c => {
+    expect(c.url.searchParams.get('include_all_episodes')).toBe('original');
+    expect(c.url.searchParams.get('episode_watched_at')).toBe('yes');
+    expect(c.url.searchParams.get('extended')).toBe('full');
+    const type = c.url.pathname.split('/')[3];
+    const episodes = ['2026-03-08T04:59:59Z', '2026-03-08T05:00:00Z', '2026-03-09T03:59:59Z', '2026-03-09T04:00:00Z'].map((watched_at, number) => ({ number, watched_at }));
+    return json(200, type === 'shows' ? { shows: [{ show: { title: 'Test', ids: { simkl: 8 } }, status: 'completed', seasons: [{ number: 1, episodes }], last_watched_at: '2026-03-10T12:00:00Z' }] } : {});
+  }});
+  const input = { timezone: 'America/New_York', from: '2026-03-08' };
+  const result = await exec(h, 'simkl_get_watch_history', input);
+  expect(result.results).toMatchObject([{ episode: { episode: 2 } }, { episode: { episode: 1 } }]);
+  expect(h.ops()).toHaveLength(4);
+  h.reset();
+  expect((await exec(h, 'simkl_get_watch_history', { ...input, id: 8 })).results).toEqual(result.results);
+  expect((await exec(h, 'simkl_get_library', { action: 'items', id: 9 })).results).toEqual([]);
+  expect(h.ops()).toEqual([]);
+  const next = ACTIVITIES('A2');
+  next.tv_shows.rated_at = 'S2';
+  h.route({ 'GET /sync/activities': () => json(200, next), 'GET /sync/ratings/{type}/{rating}': () => json(200, {
+    shows: [{ show: { title: 'Test', ids: { simkl: 8 } }, status: 'completed', user_rating: 9 }],
+  }) });
+  const rated = await exec(h, 'simkl_get_watch_history', { ...input, refresh: true, to: '2026-03-10' });
+  expect(rated.results).toMatchObject([{ latest_title_watch: true }, { episode: { episode: 3 } }, { episode: { episode: 2 } }, { episode: { episode: 1 } }]);
+});
+
+it('combines dated calendar feeds before pagination without library or item calls', async () => {
+  const h = await setup();
+  h.route({ 'GET /calendar/v2/{year}/{month}/{type}.json': () => json(200, [{ title: 'In', date: '2026-03-09T03:59:59Z' }, { title: 'Out', date: '2026-03-09T04:00:00Z' }]) });
+  const result = await exec(h, 'simkl_calendar', { type: 'all', from: '2026-03-08', timezone: 'America/New_York', limit: 2 });
+  expect(result).toMatchObject({ next_page: 2, results: [{ title: 'In', media_type: 'tv' }, { title: 'In', media_type: 'anime' }] });
+  expect(h.ops()).toEqual(Array(3).fill('GET /calendar/v2/{year}/{month}/{type}.json'));
+});
+
+it('trending keeps links but skips large extra fields and personalization', async () => {
+  const h = await setup();
+  h.route({ 'GET /discover/trending/{file}.json': () => json(200, { movies: [{ title: 'Movie', ids: { simkl: 13 }, extra: 'x'.repeat(5000) }] }) });
+  const result = await exec(h, 'simkl_discover', { action: 'trending' });
+  expect(result.results).toMatchObject([{ title: 'Movie', simkl_url: expect.stringContaining('/movies/13/') }]);
+  expect(JSON.stringify(result)).not.toContain('extra');
+  expect(h.ops()).toEqual(['GET /discover/trending/{file}.json']);
+});
+
+it('orders mixed date-only releases and timed episodes by local day before paging', async () => {
+  const h = await setup();
+  h.route({ 'GET /calendar/v2/{year}/{month}/{type}.json': c => json(200,
+    c.url.pathname.endsWith('/movie_release.json') ? [{ title: 'Movie', date: '2026-03-09' }] :
+    c.url.pathname.endsWith('/tv.json') ? [{ title: 'Episode', date: '2026-03-09T03:59:59Z' }] : []) });
+  const out = await exec(h, 'simkl_calendar', { type: 'all', from: '2026-03-08', to: '2026-03-09', timezone: 'America/New_York', limit: 1 });
+  expect(out).toMatchObject({ next_page: 2, results: [{ title: 'Episode' }] });
 });

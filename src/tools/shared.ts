@@ -167,13 +167,14 @@ function itemLine(x: unknown): string {
   const parts: string[] = [];
   const title = titleOf(x);
   const year = yearOf(x);
-  parts.push(title ? `${clean(title)}${year ? ` (${clean(year, 10)})` : ''}` : 'Untitled');
+  parts.push(title ? `${clean(title)}${year ? ` (${clean(year, 10)})` : ''}` : typeof x.result === 'boolean' ? (x.result ? 'Watched' : 'Not watched') : 'Simkl record');
   const ep = isObj(x.episode) ? x.episode : x.type === 'episode' ? x : undefined;
   if (ep && (ep.season !== undefined || ep.episode !== undefined)) {
     parts.push(`S${ep.season ?? '?'}E${ep.episode ?? '?'}${ep.title && ep !== x ? ` "${clean(ep.title, 60)}"` : ''}`);
   }
   if (x.status) parts.push(clean(x.status, 20));
   if (typeof x.user_rating === 'number') parts.push(`rated ${x.user_rating}/10`);
+  if (x.watched_at) parts.push(clean(x.watched_at, 32));
   if (x.date) parts.push(clean(x.date, 30));
   const id = idOf(x);
   if (id !== undefined && id !== null) parts.push(`simkl id ${clean(id, 20)}`);
@@ -228,11 +229,15 @@ const mediaFields = new Set([
   'date', 'episode', 'season', 'air_date', 'aired_at', 'runtime', 'library_type', 'watched_episodes_count', 'total_episodes_count',
 ]);
 
+const trendingFields = new Set([...mediaFields, 'media_type', 'movie', 'show', 'anime', 'simkl_id', 'simkl', 'watchers', 'rating', 'country']);
+
 function compact(value: unknown, action: string): unknown {
   if (Array.isArray(value)) return value.map(v => compact(v, action));
   if (!isObj(value)) return value;
   const media = isObj(value.ids) && typeof value.title === 'string';
   const entries = Object.entries(value).filter(([key]) => {
+    if (action === 'trending') return trendingFields.has(key);
+    if (action === 'items' && ['seasons', 'episodes', 'overview', 'genres', 'country', 'network'].includes(key)) return false;
     if (action === 'list' || action === 'user_lists') {
       if (['top_items', 'description', 'private_tags', 'tags', 'note'].includes(key)) return false;
       if (media) return mediaFields.has(key);

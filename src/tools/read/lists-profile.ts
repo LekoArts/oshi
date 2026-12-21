@@ -1,3 +1,4 @@
+import { recordQuery } from '../../server/metrics';
 import { CUSTOM_LIST_URI } from '../../apps/resources';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
@@ -19,16 +20,17 @@ const listsInput = z.object({
   limit: z.number().int().min(1).max(100).optional(),
 });
 
-export function listsTool(deps: ToolDeps) {
+export function listsTool(deps: ToolDeps, show = false) {
   return createTool({
-    id: 'simkl_get_lists',
-    title: 'Get Simkl lists',
-    description: "Read Simkl custom lists: a user's lists, or the items in one list (each with its simkl_url).",
+    id: show ? 'simkl_show_list' : 'simkl_get_lists',
+    title: show ? 'Show Simkl custom list view' : 'Look up custom lists',
+    description: show ? 'Open the interactive custom list view only when explicitly requested. Never use for research or ordinary questions.' : "Read Simkl custom lists: a user's lists, or the items in one list (each with its simkl_url).",
     inputSchema: listsInput,
     outputSchema: readOutputSchema,
-    mcp: { annotations: { ...READ_ANNOTATIONS, title: 'Get Simkl lists' }, _meta: { ui: { resourceUri: CUSTOM_LIST_URI } } },
+    mcp: { annotations: { ...READ_ANNOTATIONS, title: show ? 'Show Simkl custom list view' : 'Look up custom lists' }, _meta: show ? { ui: { resourceUri: CUSTOM_LIST_URI } } : undefined },
     toModelOutput: toModelText,
     execute: async (input, context): Promise<ReadOutput> => {
+      recordQuery(context?.tracingContext?.currentSpan, input);
       return readResult(deps, input.detail, async () => {
         const user = await userCaller(deps, context);
         const directory = input.action === 'user_lists';
@@ -69,6 +71,7 @@ export function profileTool(deps: ToolDeps) {
     mcp: { annotations: { ...READ_ANNOTATIONS, title: 'Get Simkl profile' } },
     toModelOutput: toModelText,
     execute: async (input, context): Promise<ReadOutput> => {
+      recordQuery(context?.tracingContext?.currentSpan, input);
       return readResult(deps, input.detail, async () => {
         const user = await userCaller(deps, context);
         const userId = input.user_id ?? user.simklUserId;

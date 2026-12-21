@@ -1,3 +1,4 @@
+import { recordQuery } from '../../server/metrics';
 import { LIBRARY_BOARD_URI } from '../../apps/resources';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
@@ -38,6 +39,7 @@ const libraryInputFor = (writeConnection: boolean) => z.object({
         WATCHED_STATUS[writeConnection ? 'write' : 'read'] +
         'community_ratings: Simkl ratings for the titles in a part of the library.',
     ),
+  id: z.number().int().positive().optional().describe('items: look up one Simkl ID instead of paging through the library.'),
   type: MEDIA.optional().describe('items/ratings/community_ratings: media type (default: all types).'),
   status: STATUS.optional().describe('items: only this list. community_ratings: which list to rate (default all).'),
   rating: z
@@ -59,20 +61,21 @@ const LIB: Record<'movies' | 'tv' | 'anime', LibraryType> = { movies: 'movies', 
 const SECTION: Record<LibraryType, Section> = { movies: 'movies', shows: 'tv', anime: 'anime' };
 
 /** writeConnection: the connection holds a media:write grant (write URLs); it only changes what the model is told. */
-export function libraryTool(deps: ToolDeps, writeConnection = true) {
+export function libraryTool(deps: ToolDeps, writeConnection = true, show = false) {
   return createTool({
-    id: 'simkl_get_library',
-    title: 'Get Simkl library',
-    description:
+    id: show ? 'simkl_show_library' : 'simkl_get_library',
+    title: show ? 'Show Simkl library board' : 'Check library records',
+    description: show ? 'Open the interactive library board only when explicitly requested. Never use for research or ordinary questions.' :
       "Read the signed-in user's Simkl library: tracked items by list, recent activity, the user's ratings, paused playback, " +
-      (writeConnection ? 'watched status of specific titles, ' : '') +
-      'and community ratings. Results include each title’s simkl_url.',
-    inputSchema: libraryInputFor(writeConnection),
+      (writeConnection ? 'watched status of specific titles only on explicit request, ' : '') +
+      'and community ratings. Use simkl_get_watch_history instead for viewing dates. Results include each title’s simkl_url.',
+    inputSchema: show ? libraryInputFor(writeConnection).pick({ id: true, type: true, status: true, refresh: true, page: true, limit: true, detail: true }).extend({ action: z.literal('items').default('items') }) : libraryInputFor(writeConnection),
     outputSchema: readOutputSchema,
-    mcp: { annotations: { ...READ_ANNOTATIONS, title: 'Get Simkl library' }, _meta: { ui: { resourceUri: LIBRARY_BOARD_URI } } },
+    mcp: { annotations: { ...READ_ANNOTATIONS, title: show ? 'Show Simkl library board' : 'Check library records' }, _meta: show ? { ui: { resourceUri: LIBRARY_BOARD_URI } } : undefined },
     toModelOutput: toModelText,
     execute: async (input, context): Promise<ReadOutput> => {
       const a = input.action;
+      recordQuery(context?.tracingContext?.currentSpan, input);
       return readResult(deps, input.detail, async () => {
         const user = await userCaller(deps, context);
         const direct = (heading: string, results: { results: unknown; missing_links?: number }): ReadOutput => ({
@@ -85,8 +88,8 @@ export function libraryTool(deps: ToolDeps, writeConnection = true) {
         });
         switch (a) {
           case 'items': {
-            const synced = await deps.library.sync(user.simklUserId, user.call, input.refresh ? { maxAgeMs: 0 } : {});
-            const rows = await deps.library.items(user.simklUserId, { type: input.type ? LIB[input.type] : undefined, status: input.status });
+            const synced = await deps.library.sync(user.simklUserId, user.call, { tracingContext: context?.tracingContext, maxAgeMs: input.refresh ? 0 : undefined });
+            const rows = await deps.library.items(user.simklUserId, { type: input.type ? LIB[input.type] : undefined, status: input.status, id: input.id });
             const p = paginate(rows, input.page ?? 1, input.limit ?? 50);
             const linked = p.page.map(r => withLinks({ ...r.item, library_type: r.type }, SECTION[r.type]));
             const missing = linked.reduce((n, l) => n + (l.missing_links ?? 0), 0);

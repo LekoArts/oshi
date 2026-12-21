@@ -67,28 +67,22 @@
     const p = el('footer', 'attr'); p.append(a); return p;
   };
 
-  const dayFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
-  const weekdayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'long' });
-  const timeFmt = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
-  const relFmt = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
-  const utc = fmt => new Intl.DateTimeFormat(undefined, Object.assign({}, fmt.resolvedOptions(), { timeZone: 'UTC' }));
-  const dayFmtUtc = utc(dayFmt), weekdayFmtUtc = utc(weekdayFmt);
-
-  // A date-only release ("2026-12-25") is a calendar day, not midnight UTC: show it as that day, with no time.
-  function when(e) {
-    const raw = typeof e.date === 'string' ? e.date : typeof e.release_date === 'string' ? e.release_date : '';
-    const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(raw);
-    const d = new Date(dateOnly ? raw + 'T00:00:00Z' : raw);
-    if (!raw || isNaN(d)) return null;
-    const key = dateOnly ? raw : [d.getFullYear(), d.getMonth() + 1, d.getDate()].join('-');
-    const local = dateOnly ? new Date(+raw.slice(0, 4), +raw.slice(5, 7) - 1, +raw.slice(8, 10)) : new Date(d.getFullYear(), d.getMonth(), d.getDate());
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    const offset = Math.round((local - today) / 86400000);
-    return {
-      key,
-      weekday: Math.abs(offset) <= 1 ? cap(relFmt.format(offset, 'day')) : (dateOnly ? weekdayFmtUtc : weekdayFmt).format(d),
-      date: (dateOnly ? dayFmtUtc : dayFmt).format(d),
-      time: dateOnly ? '' : timeFmt.format(d),
+  function calendarTime(timeZone) {
+    const day = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+    const date = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', month: 'short', day: 'numeric' });
+    const weekday = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', weekday: 'long' });
+    const time = new Intl.DateTimeFormat(undefined, { timeZone, hour: 'numeric', minute: '2-digit' });
+    const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+    const today = Date.parse(day.format(new Date()));
+    return e => {
+      const raw = e.date || e.release_date;
+      if (typeof raw !== 'string' || !Number.isFinite(Date.parse(raw))) return null;
+      const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(raw);
+      const key = dateOnly ? raw : day.format(Date.parse(raw));
+      const midnight = Date.parse(key);
+      const offset = (midnight - today) / 86400000;
+      return { key, date: date.format(midnight), time: dateOnly ? '' : time.format(Date.parse(raw)),
+        weekday: Math.abs(offset) <= 1 ? cap(relative.format(offset, 'day')) : weekday.format(midnight) };
     };
   }
   // Placeholder glyph for rows without a poster, matching the library board: a film frame for movies, a screen otherwise.
@@ -118,7 +112,7 @@
     if (src) { const img = el('img', 'thumb'); img.src = src; img.alt = ''; img.width = 32; img.height = 47; img.loading = 'lazy'; row.append(img); }
     else { const ph = el('div', 'thumb'); ph.append(glyph(!e.episode)); row.append(ph); }
     const text = el('div', 'text');
-    text.append(el('div', 't', str(e.title, 200) || 'Untitled'));
+    text.append(el('div', 't', str(e.title, 200)));
     const ep = e.episode && typeof e.episode === 'object' ? e.episode : null;
     const sub = [episodeLabel(ep), str(e.network, 60)].filter(Boolean).join(' \u00b7 ');
     if (sub) text.append(el('div', 's', sub));
@@ -128,14 +122,15 @@
 
   function render(data) {
     const root = document.getElementById('root');
-    const items = data && Array.isArray(data.results) ? data.results : null;
+    const items = data?.action === 'calendar' && Array.isArray(data.results) && data.results.every(e => str(e?.title).trim()) ? data.results : null;
     if (!items) { root.replaceChildren(el('p', 'empty', 'No calendar to show.')); return; }
     const out = [el('h1', null, str(data.heading, 200) || 'Simkl calendar')];
-    if (!items.length) out.push(el('p', 'empty', 'Nothing scheduled.'));
+    if (!items.length) out.push(el('p', 'empty', 'No releases match this selection.'));
     else {
+      const when = calendarTime(data.timezone);
       const days = el('div', 'days');
       let section = null, list = null, lastDay = null, lastTime = null;
-      for (const e of items.slice(0, 100)) {
+      for (const e of items) {
         const w = when(e);
         const day = w ? w.key : '';
         if (!section || day !== lastDay) {

@@ -1,3 +1,4 @@
+import { recordQuery } from '../../server/metrics';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import { fetchDvd, fetchTrending, type TrendingFile } from '../../simkl/cdn';
@@ -64,7 +65,7 @@ export function discoverTool(deps: ToolDeps) {
     title: 'Discover on Simkl',
     description:
       'Browse Simkl catalog lists: trending, DVD releases, best-of, premieres, airing today, genre/country/network browsing, and catalog changes. ' +
-      'Every item has its numeric Simkl ID and simkl_url.',
+      'Return these results directly. Do not check library, ratings or watched status unless the user explicitly requests personalization or exclusions.',
     inputSchema: discoverInput,
     outputSchema: readOutputSchema,
     mcp: { annotations: { ...READ_ANNOTATIONS, title: 'Discover on Simkl' } },
@@ -75,12 +76,13 @@ export function discoverTool(deps: ToolDeps) {
       const limit = input.limit ?? 25;
       let headers: Headers | undefined;
       const onResponse = (h: Headers) => (headers = h);
+      recordQuery(context?.tracingContext?.currentSpan, input);
       return readResult(deps, input.detail, async () => {
         const { call } = await userCaller(deps, context);
         switch (a) {
           case 'trending': {
             const file = `${input.period ?? 'today'}_${input.size ?? '100'}` as TrendingFile;
-            const body = await fetchTrending(deps.client, file, input.type);
+            const body = await fetchTrending(deps.client, file, input.type, context?.tracingContext);
             // The all-types file is { movies: [...], tv: [...], anime: [...] }; flatten it, keeping each item's section.
             const items: unknown[] = [];
             if (Array.isArray(body)) items.push(...(withLinks(body, SECTION[input.type ?? 'tv']).results as unknown[]));
@@ -91,7 +93,7 @@ export function discoverTool(deps: ToolDeps) {
             return { action: a, heading: `${TRENDING_HEADING} (${input.period ?? 'today'}${input.type ? `, ${input.type}` : ''})`, results: p.page, next_page: p.next_page };
           }
           case 'dvd': {
-            const body = await fetchDvd(deps.client, `releases_${input.size ?? '100'}`);
+            const body = await fetchDvd(deps.client, `releases_${input.size ?? '100'}`, context?.tracingContext);
             const p = paginate(Array.isArray(body) ? body : [], page, limit);
             return { action: a, heading: 'Latest DVD and digital releases on Simkl', ...withLinks(p.page, 'movies'), next_page: p.next_page };
           }

@@ -182,7 +182,7 @@ To sign out, disconnect Oshi in your assistant app, or remove Oshi on Simkl at <
 
 ## What Oshi can do
 
-Oshi gives your assistant 9 tools. Each result links to the title's page on Simkl.
+Oshi offers eight lookup tools and four interactive views. The write addresses add two tools for making changes.
 
 ### Reading (all addresses)
 
@@ -191,10 +191,13 @@ Oshi gives your assistant 9 tools. Each result links to the title's page on Simk
 | `simkl_search` | Find titles by name, by ID from another site (IMDb, TMDB, TVDB, MyAnimeList and others), or by file name. Pick a random title. Turn a link into a Simkl page. |
 | `simkl_get_item` | Show details of one movie, show or anime, with its episodes if you want. |
 | `simkl_discover` | Show what's trending on Simkl, new on DVD, best rated, premiering, airing, by genre, or recently changed. |
-| `simkl_calendar` | Show upcoming episodes and movie releases, for everyone or only for titles in your library. |
+| `simkl_calendar` | Find episodes and movie releases together or separately. Ask for upcoming releases, a month or a date range of up to 31 days. |
+| `simkl_get_watch_history` | Find what you watched today, yesterday or between two dates in your timezone. |
 | `simkl_get_library` | Show your library by type and status, what changed recently, your ratings, paused playbacks, and what others rated. |
 | `simkl_get_lists` | Show your lists and what is in them. |
 | `simkl_get_profile` | Show your account settings, statistics and latest cover image. |
+
+**Viewing history has limits.** Oshi uses recorded episode dates and the latest watch date for each title. It skips unknown dates and does not include separate rewatch sessions. An empty result means no recorded matches, not proof you watched nothing. The first episode query loads a more detailed library snapshot. Later queries reuse it.
 
 One action needs more access: checking whether you have watched specific titles (`watched_status`). Simkl only allows this with write access, so it works only on the two write addresses.
 
@@ -202,9 +205,9 @@ One action needs more access: checking whether you have watched specific titles 
 
 - Changes you make through Oshi show up right away.
 - Oshi caches list pages for 15 minutes per account. Use `refresh: true` on `simkl_get_lists` to check a page now.
-- Read tools return compact results by default. Set `detail: "full"` to include all available fields, such as list notes and external IDs.
+- Most lookups return compact results by default. Set `detail: "full"` to include all available fields, such as list notes and external IDs.
 - Writes report Simkl’s response. Oshi does not make another request to verify a successful change. If the result is uncertain, refresh before retrying.
-- If you change something on simkl.com, ask the assistant to refresh. (Technically: `refresh: true` on `simkl_get_library` or `simkl_calendar`.)
+- If you change something on simkl.com, ask the assistant to refresh. (Technically: `refresh: true` on `simkl_get_library`, `simkl_get_watch_history` or `simkl_calendar`.)
 
 ### Changing (write addresses only)
 
@@ -217,7 +220,7 @@ Oshi sends large changes in groups of 50 titles and reports the result of each g
 
 ### Views (in apps that support them)
 
-Some assistant apps can show small interactive views (the "MCP Apps" extension). Oshi has four:
+Some assistant apps can show small interactive views (the "MCP Apps" extension). Ordinary lookups do not open them. Ask explicitly, for example “Open my library as a board.” Oshi has four:
 
 - **Title card**: poster, details and link for one title.
 - **Library board**: your library, grouped by status.
@@ -263,7 +266,7 @@ Clients can also identify themselves with an HTTPS `client_id` URL (Client ID Me
 - **Rate limits:** per client IP, 10/min for registration, 30/min for authorization and 60/min for token and revocation. Per connection, `MCP_RATE_LIMIT_PER_MIN` counts `tools/call` and event polls and subscriptions; the handshake, listings and resource reads don't count. Over the limit, Oshi answers with a JSON-RPC error and `Retry-After`.
 - **Simkl scheduling:** per Simkl user, 10 GET and 1 POST per second, and one call at a time; for the whole app, 50 GET and 5 POST per second. Limits are kept in the shared database. `429` is retried after about a second; write locks (`400 RATE_LIMIT`) within their window; `412` stops. Non-idempotent writes are never retried blindly.
 - **Sync:** `/sync/activities` first, then `date_from` deltas. Removals are found through ID-only snapshots, rating changes through the ratings delta.
-- **MCP Apps:** resources `ui://simkl/item-card` (`simkl_get_item`), `ui://simkl/library-board` (`simkl_get_library`), `ui://simkl/custom-list` (`simkl_get_lists`) and `ui://simkl/calendar` (`simkl_calendar`). They show Simkl text only as text, load images only from `wsrv.nl` and `simkl.in` (strict CSP), and open links through the host.
+- **MCP Apps:** resources `ui://simkl/item-card` (`simkl_show_item`), `ui://simkl/library-board` (`simkl_show_library`), `ui://simkl/custom-list` (`simkl_show_list`) and `ui://simkl/calendar` (`simkl_show_calendar`). They show Simkl text only as text, load images only from `wsrv.nl` and `simkl.in` (strict CSP), and open links through the host.
 - **MCP Events payloads:** `simkl.library.changed` sends `{ type: movies|tv|anime, changed: [watchlist, removed, ratings, playback], at }`; `simkl.episode.airing` sends `{ show: { title, simkl_url }, season, episode, airs_at, simkl_url }`. Events come from a durable log in the database, so they survive restarts. Each subscriber polls with its own cursor, and polling the same cursor again returns the same events.
 - **Coverage:** the 9 tools cover all 54 Simkl API operations except scrobbling and the OAuth/PIN sign-in transport.
 

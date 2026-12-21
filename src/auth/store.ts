@@ -116,6 +116,7 @@ const SCHEMA = [
     lease_until INTEGER,
     version INTEGER NOT NULL DEFAULT 0,
     dirty_gen INTEGER NOT NULL DEFAULT 0,
+    episode_dates INTEGER NOT NULL DEFAULT 0,
     clean_gen INTEGER NOT NULL DEFAULT 0
   )`,
   // When the user last used a tool (throttled to one write a minute); sets the event refresh cadence.
@@ -319,6 +320,7 @@ export async function migrate(db: Client): Promise<void> {
   };
   await addColumn('grants', 'refresh_holder', 'TEXT');
   await addColumn('library_sync', 'dirty_gen', 'INTEGER NOT NULL DEFAULT 0');
+  await addColumn('library_sync', 'episode_dates', 'INTEGER NOT NULL DEFAULT 0');
   await addColumn('library_sync', 'clean_gen', 'INTEGER NOT NULL DEFAULT 0');
 }
 

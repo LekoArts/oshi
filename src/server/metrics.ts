@@ -1,16 +1,30 @@
 import { SpanType, type AnySpan, type SpanOutputProcessor } from '@mastra/core/observability';
 
 const counts = new WeakMap<AnySpan, Record<string, number>>();
-export function count(span: AnySpan | undefined, key: 'upstreamRequests' | 'cacheHits' | 'cacheMisses' | 'coalesced') {
+export function count(span: AnySpan | undefined, key: 'upstreamRequests' | 'cacheHits' | 'cacheMisses' | 'coalesced' | 'snapshotHits' | 'snapshotMisses' | 'cdnRequests') {
   if (!span) return;
   const metrics = counts.get(span) ?? {};
   metrics[key] = (metrics[key] ?? 0) + 1;
   counts.set(span, metrics);
 }
 
+export function recordQuery(span: AnySpan | undefined, input: Record<string, unknown>) {
+  if (!span) return;
+  const metrics = counts.get(span) ?? {};
+  metrics.page = typeof input.page === 'number' ? input.page : 1;
+  metrics.forceCheck = Number(input.refresh === true);
+  metrics.fullDetail = Number(input.detail === 'full');
+  metrics.dateFilter = Number(!!(input.from || input.period || input.year));
+  metrics.libraryFilter = Number(input.only_my_library === true);
+  metrics.idFilter = Number(input.id !== undefined);
+  metrics.combined = Number(input.type === 'all');
+  counts.set(span, metrics);
+}
+
 const targets = new Set([
+  'simkl_show_calendar', 'simkl_show_item', 'simkl_show_library', 'simkl_show_list',
   'simkl_search', 'simkl_get_item', 'simkl_discover', 'simkl_calendar', 'simkl_get_library', 'simkl_get_lists',
-  'simkl_get_profile', 'simkl_update_library', 'simkl_manage_lists', 'simkl.library.changed', 'simkl.episode.airing',
+  'simkl_get_profile', 'simkl_get_watch_history', 'simkl_update_library', 'simkl_manage_lists', 'simkl.library.changed', 'simkl.episode.airing',
   'ui://simkl/calendar', 'ui://simkl/item-card', 'ui://simkl/library-board', 'ui://simkl/custom-list',
 ]);
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object';

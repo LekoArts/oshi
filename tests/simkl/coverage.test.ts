@@ -130,6 +130,6 @@ describe('endpoint coverage', () => {
 
   it('the read tools are exactly the tools the read operations map to', () => {
     const reads = [...ENDPOINTS.values()].filter(e => 'tool' in e.mapping && e.semantics === 'read');
-    expect(Object.keys(readTools({} as never)).sort()).toEqual([...new Set(reads.map(e => (e.mapping as { tool: string }).tool))].sort());
+    expect(Object.keys(readTools({} as never)).filter(name => !name.startsWith('simkl_show_') && name !== 'simkl_get_watch_history').sort()).toEqual([...new Set(reads.map(e => (e.mapping as { tool: string }).tool))].sort());
   });
 });

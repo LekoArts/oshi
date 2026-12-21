@@ -6,7 +6,7 @@ import { closeAll, connect, replay, setup, type Sent } from '../tools/write/harn
 const CAPS = 'io.modelcontextprotocol/clientCapabilities';
 const UI = 'io.modelcontextprotocol/ui';
 const URIS = [CUSTOM_LIST_URI, ITEM_CARD_URI, LIBRARY_BOARD_URI, CALENDAR_URI];
-const LINKS: Record<string, string> = { simkl_get_lists: CUSTOM_LIST_URI, simkl_get_item: ITEM_CARD_URI, simkl_get_library: LIBRARY_BOARD_URI, simkl_calendar: CALENDAR_URI };
+const LINKS: Record<string, string> = { simkl_show_list: CUSTOM_LIST_URI, simkl_show_item: ITEM_CARD_URI, simkl_show_library: LIBRARY_BOARD_URI, simkl_show_calendar: CALENDAR_URI };
 const FILES = ['item-card.html', 'library-board.html', 'calendar.html'];
 
 afterEach(closeAll);
@@ -79,7 +79,7 @@ describe('MCP Apps', () => {
     const resources = (await rpc(base, 'resources/list', {}, { withoutApps: true })).result?.resources ?? [];
     expect(resources.filter((x: Msg) => String(x.uri).startsWith('ui://'))).toEqual([]);
     const tools = (await rpc(base, 'tools/list', {}, { withoutApps: true })).result?.tools as Msg[];
-    expect(tools.length).toBe(7);
+    expect(tools.length).toBe(12);
     for (const t of tools) expect(t._meta?.ui?.resourceUri, t.name).toBeUndefined();
     const read = await rpc(base, 'resources/read', { uri: ITEM_CARD_URI }, { withoutApps: true });
     expect(read.result?.contents).toBeUndefined();

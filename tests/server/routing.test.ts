@@ -3,7 +3,7 @@ import { MCPClient } from '@mastra/mcp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startBuiltServer, type BuiltServer } from '../helpers/built-server';
 
-const READ_TOOLS = ['simkl_calendar', 'simkl_discover', 'simkl_get_item', 'simkl_get_library', 'simkl_get_lists', 'simkl_get_profile', 'simkl_search'];
+const READ_TOOLS = ['simkl_calendar', 'simkl_discover', 'simkl_get_item', 'simkl_get_library', 'simkl_get_lists', 'simkl_get_profile', 'simkl_get_watch_history', 'simkl_search', 'simkl_show_calendar', 'simkl_show_item', 'simkl_show_library', 'simkl_show_list'];
 
 const SERVERS = [
   { id: 'simkl', scope: 'simkl.read' },

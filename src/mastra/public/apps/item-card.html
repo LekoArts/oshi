@@ -81,13 +81,13 @@
 
   function render(data) {
     const root = document.getElementById('root');
-    const item = data && typeof data.results === 'object' && !Array.isArray(data.results) ? data.results : null;
+    const item = data?.action === 'get' && str(data.results?.title).trim() && typeof data.results === 'object' && !Array.isArray(data.results) ? data.results : null;
     if (!item) { root.replaceChildren(el('p', 'empty', 'No item to show.')); return; }
     const card = el('section', 'card');
     const src = posterSrc(item.poster);
     if (src) { const img = el('img', 'poster'); img.src = src; img.alt = ''; img.width = 112; img.height = 165; const a = link(item.simkl_url, img); if (a !== img) { a.tabIndex = -1; a.setAttribute('aria-hidden', 'true'); } card.append(a); }
     const body = el('div', 'body');
-    const h1 = el('h1'); h1.append(link(item.simkl_url, document.createTextNode(str(item.title, 200) || 'Untitled'))); body.append(h1);
+    const h1 = el('h1'); h1.append(link(item.simkl_url, document.createTextNode(str(item.title, 200)))); body.append(h1);
     const meta = el('p', 'meta');
     const parts = [years(str(item.year_start_end) || str(item.year)), str(item.network), str(item.certification), item.runtime ? str(item.runtime) + ' min' : '', cap(str(item.status)),
       Array.isArray(item.episodes) && item.episodes.length ? item.episodes.length + ' episodes' : ''].filter(Boolean);

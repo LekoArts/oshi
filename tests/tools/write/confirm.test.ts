@@ -408,7 +408,7 @@ describe('servers and scopes', () => {
     const h = await setup();
     const c = await connect(h.instances[0]!, 'simkl', { answer: () => ACCEPT });
     const names = Object.keys(c.tools).map(n => n.replace(/^s\d+_/, ''));
-    expect(names).toHaveLength(7);
+    expect(names).toHaveLength(12);
     expect(names).not.toContain('simkl_update_library');
     expect(names).not.toContain('simkl_manage_lists');
     const list = c.sent.find(s => s.body.includes('"tools/list"'))!;

@@ -1,3 +1,4 @@
+import { recordQuery } from '../../server/metrics';
 import { ITEM_CARD_URI } from '../../apps/resources';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
@@ -8,23 +9,24 @@ const getItemInput = z.object({
   detail: detailInput,
   type: z.enum(['movie', 'tv', 'anime']).describe('Media type of the item.'),
   id: z.number().int().positive().describe('The numeric Simkl ID (from search results or simkl_url).'),
-  include_episodes: z.boolean().optional().describe('tv/anime: also return the episode list.'),
+  include_episodes: z.boolean().optional().describe('tv/anime: include episodes only when the user asks for an episode listing, never to reconstruct viewing history.'),
 });
 
 const SECTION: Record<'movie' | 'tv' | 'anime', Section> = { movie: 'movies', tv: 'tv', anime: 'anime' };
 
-export function getItemTool(deps: ToolDeps) {
+export function getItemTool(deps: ToolDeps, show = false) {
   return createTool({
-    id: 'simkl_get_item',
-    title: 'Get Simkl item',
-    description:
+    id: show ? 'simkl_show_item' : 'simkl_get_item',
+    title: show ? 'Show Simkl item card' : 'Look up title details',
+    description: show ? 'Open the interactive item card only when explicitly requested. Never use for research or ordinary questions.' :
       'Full details of one movie, TV show or anime by its numeric Simkl ID: overview, genres, ratings, runtime, ' +
       'and optionally the episode list for shows and anime.',
     inputSchema: getItemInput,
     outputSchema: readOutputSchema,
-    mcp: { annotations: { ...READ_ANNOTATIONS, title: 'Get Simkl item' }, _meta: { ui: { resourceUri: ITEM_CARD_URI } } },
+    mcp: { annotations: { ...READ_ANNOTATIONS, title: show ? 'Show Simkl item card' : 'Look up title details' }, _meta: show ? { ui: { resourceUri: ITEM_CARD_URI } } : undefined },
     toModelOutput: toModelText,
     execute: async (input, context): Promise<ReadOutput> => {
+      recordQuery(context?.tracingContext?.currentSpan, input);
       return readResult(deps, input.detail, async () => {
         const { call } = await userCaller(deps, context);
         const params = { id: input.id, extended: 'full' };

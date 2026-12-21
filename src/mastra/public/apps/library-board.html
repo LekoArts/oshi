@@ -89,14 +89,16 @@
   };
   const count = v => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null;
 
+  const media = e => e && (e.movie || e.show || (typeof e.anime === 'object' && e.anime) || e);
+  const valid = e => !!str(media(e)?.title).trim();
   function entry(e) {
-    const m = (e && (e.movie || e.show || (typeof e.anime === 'object' && e.anime))) || e || {};
+    const m = media(e);
     const row = el('div', 'row');
     const src = posterSrc(m.poster);
     if (src) { const img = el('img', 'thumb'); img.src = src; img.alt = ''; img.width = 36; img.height = 53; img.loading = 'lazy'; row.append(img); }
     else { const ph = el('div', 'thumb'); ph.append(glyph(e.library_type)); row.append(ph); }
     const text = el('div', 'text');
-    text.append(el('div', 't', str(m.title, 200) || 'Untitled'));
+    text.append(el('div', 't', str(m.title, 200)));
     const watched = count(e.watched_episodes_count), total = count(e.total_episodes_count);
     const progress = e.library_type !== 'movies' && (e.status === 'watching' || e.status === 'hold') && watched != null && total ? { watched: Math.min(watched, total), total } : null;
     const parts = [str(m.year), TYPE[e.library_type] || '', progress ? progress.watched + ' of ' + progress.total + ' eps' : ''].filter(Boolean).map(t => el('span', null, t));
@@ -114,8 +116,8 @@
     const heading = directory ? 'Simkl lists' : str(body.name) || 'Simkl list';
     const out = [el('h1', null, heading)];
     if (body.error === 'premium_only') out.push(el('p', 'empty', 'Custom lists require Simkl PRO or VIP.'));
-    else if (!Array.isArray(rows)) out.push(el('p', 'empty', 'No list data available.'));
-    else if (!rows.length) out.push(el('p', 'empty', directory ? 'No lists found.' : 'This list is empty.'));
+    else if (!Array.isArray(rows) || !rows.every(e => directory ? !!str(e?.name).trim() : valid(e))) out.push(el('p', 'empty', 'No list data available.'));
+    else if (!rows.length) out.push(el('p', 'empty', directory ? 'No lists found.' : 'No titles on this page.'));
     else {
       const grid = el('ul', 'custom');
       for (const item of rows) {
@@ -125,7 +127,7 @@
           const row = el('div', 'row'), text = el('div', 'text');
           const n = count(item.counts && item.counts.items);
           const facts = [n == null ? '' : n + (n === 1 ? ' title' : ' titles'), str(item.privacy), str(item.media_type)].filter(Boolean);
-          text.append(el('div', 't', str(item.name) || 'Untitled list'), el('div', 's', facts.join(' · ')));
+          text.append(el('div', 't', str(item.name)), el('div', 's', facts.join(' · ')));
           row.append(text); li.append(row);
         } else {
           const type = item.movie || item.type === 'movie' ? 'movies' : item.type === 'anime' ? 'anime' : 'shows';
@@ -143,10 +145,10 @@
   function render(data) {
     const root = document.getElementById('root');
     if (data && (data.action === 'list' || data.action === 'user_lists')) return renderLists(root, data);
-    const items = data && Array.isArray(data.results) ? data.results : null;
-    if (!items) { root.replaceChildren(el('p', 'empty', 'No library to show.')); return; }
+    const items = data?.action === 'items' && Array.isArray(data.results) && data.results.every(valid) ? data.results : null;
+    if (!items) { root.replaceChildren(el('p', 'empty', 'Library view unavailable for this result.')); return; }
     const out = [el('h1', null, str(data.heading, 200) || 'Your Simkl library')];
-    if (!items.length) out.push(el('p', 'empty', 'Your Simkl library is empty.'));
+    if (!items.length) out.push(el('p', 'empty', 'No titles match this selection.'));
     else {
       const board = el('div', 'board');
       const known = new Set(STATUS.map(s => s[0]));
@@ -156,7 +158,7 @@
         const col = el('section', 'col');
         const h2 = el('h2', null, label); h2.append(el('span', 'n', list.length)); col.append(h2);
         const ul = el('ul');
-        for (const e of list.slice(0, 50)) { const li = el('li'); li.append(entry(e)); ul.append(li); }
+        for (const e of list) { const li = el('li'); li.append(entry(e)); ul.append(li); }
         col.append(ul);
         board.append(col);
       }

@@ -1,3 +1,5 @@
+import { recordQuery } from '../../src/server/metrics';
+import { fetchCalendar } from '../../src/simkl/cdn';
 import { createClient } from '@libsql/client';
 import { SpanType, type TracingEvent } from '@mastra/core/observability';
 import { MCPClient } from '@mastra/mcp';
@@ -35,6 +37,20 @@ describe('Simkl request spans', () => {
     await instance.shutdown();
     expect(JSON.stringify(ended)).not.toContain('PRIVATE');
     expect(ended.find(s => s.name === 'tools/call simkl_get_lists')?.metadata).toMatchObject({ upstreamRequests: 1, resultCount: 1, action: 'list', responseBytes: expect.any(Number) });
+  });
+
+  it('counts CDN fetches and cache hits without exporting dates or identifiers', async () => {
+    const { exporter, ended } = capture();
+    const instance = createObservability([exporter]).getDefaultInstance()!;
+    const root = instance.startSpan({ type: SpanType.MCP_SERVER_REQUEST, name: 'tools/call simkl_calendar' });
+    const { fetch } = stubFetch(() => json(200, []));
+    const client = new SimklClient({ clientId: 'cid-1', db: memoryDb(), fetch });
+    recordQuery(root, { from: 'PRIVATE', id: 'PRIVATE', page: 2, refresh: true });
+    for (let i = 0; i < 2; i++) await fetchCalendar(client, { type: 'tv' }, { currentSpan: root });
+    root.end();
+    await instance.shutdown();
+    expect(JSON.stringify(ended)).not.toContain('PRIVATE');
+    expect(ended.find(s => s.name === 'tools/call simkl_calendar')?.metadata).toMatchObject({ upstreamRequests: 1, cdnRequests: 1, cacheHits: 1, cacheMisses: 1, page: 2, forceCheck: 1, dateFilter: 1, idFilter: 1 });
   });
 
   it('records a child span per upstream request with non-secret attributes only', async () => {
@@ -111,7 +127,7 @@ describe('MCP request spans from the built server', () => {
     for (let i = 0; i < 60 && !rows.some(r => String(r.name).includes('simkl_get_profile') && r.endedAt); i++) {
       await new Promise(r => setTimeout(r, 250));
       try {
-        rows = (await db.execute('SELECT * FROM mastra_ai_spans')).rows as unknown as Record<string, unknown>[];
+        rows = (await db.execute("SELECT *, json_extract(metadata, '$.upstreamRequests') AS requests FROM mastra_ai_spans")).rows as unknown as Record<string, unknown>[];
       } catch {}
     }
     db.close();
@@ -123,7 +139,7 @@ describe('MCP request spans from the built server', () => {
     expect(stored).not.toContain('structuredContent');
     expect(span!.input).toBeNull();
     expect(span!.output).toBeNull();
-    expect(Buffer.from(span!.metadata as ArrayBuffer).toString()).toContain('upstreamRequests');
+    expect(span!.requests).toBe(1);
     expect(span!.entityId).toBe('simkl');
     expect(stored).not.toContain(token);
     expect(stored).not.toMatch(/at-4242-|rt-4242/);

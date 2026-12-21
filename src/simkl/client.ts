@@ -271,6 +271,7 @@ export class SimklClient {
           // A slow lookup can eat the whole fetch budget; then nothing is sent, which is a definite no-send.
           if (signal.aborted) throw new SimklSchedulerBusyError();
           count(options.tracingContext?.currentSpan, 'upstreamRequests');
+          if (ep.host === 'cdn') count(options.tracingContext?.currentSpan, 'cdnRequests');
           sent = true;
           const r = await this.fetchImpl(url, { ...init, signal });
           if (ep.redirect && r.status >= 300 && r.status < 400) return { res: r, text: '' };

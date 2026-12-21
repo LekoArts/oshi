@@ -1,3 +1,5 @@
+import { recordQuery } from '../../server/metrics';
+import { localDay, timezone } from './dates';
 import { CALENDAR_URI } from '../../apps/resources';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
@@ -8,7 +10,10 @@ import { readResult, detailInput, isObj, paginate, principalOf, READ_ANNOTATIONS
 
 const calendarInput = z.object({
   detail: detailInput,
-  type: z.enum(['tv', 'anime', 'movies']).describe('tv/anime: episode air dates. movies: movie release dates.'),
+  from: z.iso.date().optional().describe('Inclusive local date, instead of year/month.'),
+  to: z.iso.date().optional().describe('Inclusive, up to 31 days; defaults to from.'),
+  timezone: timezone.optional().describe('IANA timezone for date filtering, defaults to UTC.'),
+  type: z.enum(['tv', 'anime', 'movies', 'all']).describe('tv/anime: episode air dates. movies: movie release dates.'),
   version: z.enum(['v2', 'v1']).optional().describe('v2 (default): compact calendar with show metadata. v1: legacy flat list.'),
   year: z.number().int().min(2024).optional().describe('With month: a whole calendar month instead of the rolling window.'),
   month: z.number().int().min(1).max(12).optional().describe('With year: a whole calendar month instead of the rolling window.'),
@@ -57,51 +62,81 @@ export const entrySimklId = (e: Json): number | undefined => {
   return toSimklId(ids.simkl ?? ids.simkl_id ?? e.simkl_id);
 };
 
-export function calendarTool(deps: ToolDeps) {
+export function calendarTool(deps: ToolDeps, show = false) {
   return createTool({
-    id: 'simkl_calendar',
-    title: 'Simkl calendar',
-    description:
+    id: show ? 'simkl_show_calendar' : 'simkl_calendar',
+    title: show ? 'Show Simkl calendar' : 'Check release dates',
+    description: show ? 'Open the interactive calendar only when explicitly requested. Never use for research or ordinary questions.' :
       'Upcoming TV and anime episodes and movie releases from the Simkl calendar: the rolling window from now (already aired entries are left out), or a whole given month. ' +
-      'Set only_my_library to see just the titles the user tracks.',
+      'Use type all for combined dates in one call. Set only_my_library to see just the titles the user tracks.',
     inputSchema: calendarInput,
     outputSchema: readOutputSchema,
-    mcp: { annotations: { ...READ_ANNOTATIONS, title: 'Simkl calendar' }, _meta: { ui: { resourceUri: CALENDAR_URI } } },
+    mcp: { annotations: { ...READ_ANNOTATIONS, title: show ? 'Show Simkl calendar' : 'Check release dates' }, _meta: show ? { ui: { resourceUri: CALENDAR_URI } } : undefined },
     toModelOutput: toModelText,
     execute: async (input, context): Promise<ReadOutput> => {
+      recordQuery(context?.tracingContext?.currentSpan, input);
       return readResult(deps, input.detail, async () => {
         if ((input.year === undefined) !== (input.month === undefined)) throw new Error('Give both "year" and "month", or neither.');
-        const body = await fetchCalendar(deps.client, { type: FILE[input.type], version: input.version ?? 'v2', year: input.year, month: input.month });
-        let entries = flatten(body);
-        // The rolling file starts before today; "coming up" should not list what already aired.
-        if (input.year === undefined) {
-          const now = (deps.now ?? Date.now)();
-          entries = entries.filter(e => notYetAired(e.date, now));
+        const { from, timezone: zone = 'UTC' } = input;
+        const to = input.to ?? from;
+        if ((input.to && !from) || (from && to && (input.year || from < '2024-01-01' || to < from || Date.parse(to) - Date.parse(from) > 30 * 86400000))) {
+          throw new Error('Use an inclusive date range of up to 31 days since 2024, without year/month.');
         }
+        const day = localDay(zone);
+        const now = (deps.now ?? Date.now)();
+        const months: { year?: number; month?: number }[] = [];
+        if (from && to) {
+          // UTC feeds can spill into a neighboring month for non-UTC local dates.
+          const pad = zone === 'UTC' ? 0 : 86400000;
+          const month = new Date(Date.parse(from) - pad);
+          month.setUTCDate(1);
+          while (month.getTime() <= Date.parse(to) + pad) {
+            if (month.getUTCFullYear() >= 2024) months.push({ year: month.getUTCFullYear(), month: month.getUTCMonth() + 1 });
+            month.setUTCMonth(month.getUTCMonth() + 1);
+          }
+        } else months.push({ year: input.year, month: input.month });
+        const userId = principalOf(context).simklUserId;
         let synced: SyncResult | undefined;
-        // Browsing the calendar is user activity (it sets the event cadence) even when no Simkl user call is needed.
-        if (!input.only_my_library) await deps.library.touch(principalOf(context).simklUserId);
         if (input.only_my_library) {
           const user = await userCaller(deps, context);
-          synced = await deps.library.sync(user.simklUserId, user.call, input.refresh ? { maxAgeMs: 0 } : {});
-          const mine = new Set((await deps.library.items(user.simklUserId, { type: LIBRARY[input.type] })).map(r => r.simkl_id));
-          entries = entries.filter(e => {
-            const id = entrySimklId(e);
-            return id !== undefined && mine.has(id);
-          });
+          synced = await deps.library.sync(userId, user.call, { tracingContext: context?.tracingContext, maxAgeMs: input.refresh ? 0 : undefined });
+        } else await deps.library.touch(userId);
+        const entries: Json[] = [];
+        const types = input.type === 'all' ? (['tv', 'anime', 'movies'] as const) : [input.type];
+        for (const type of types) {
+          const mine = input.only_my_library ? new Set((await deps.library.items(userId, { type: LIBRARY[type] })).map(r => r.simkl_id)) : undefined;
+          for (const month of months) {
+            const body = await fetchCalendar(deps.client, { type: FILE[type], version: input.version, ...month }, context?.tracingContext);
+            for (const e of flatten(body)) {
+              if (from && to) {
+                if (typeof e.date !== 'string' || !Number.isFinite(Date.parse(e.date))) continue;
+                const date = e.date.length === 10 ? e.date : day(Date.parse(e.date));
+                if (date < from || date > to) continue;
+              } else if (!input.year) {
+                const upcoming = typeof e.date === 'string' && e.date.length === 10 ? e.date >= day(now) : notYetAired(e.date, now);
+                if (!upcoming) continue;
+              }
+              const id = entrySimklId(e);
+              if (mine && (!id || !mine.has(id))) continue;
+              const linked = withLinks(e, SECTION[type]).results;
+              if (!isObj(linked)) continue;
+              if (!linked.simkl_url && id) linked.simkl_url = simklUrl(SECTION[type], { simkl_id: id });
+              entries.push({ ...linked, media_type: type });
+            }
+          }
         }
+        const dateKey = (date: unknown) => {
+          if (typeof date !== 'string' || !Number.isFinite(Date.parse(date))) return 'unknown';
+          return date.length === 10 ? date : day(Date.parse(date));
+        };
+        entries.sort((a, b) => dateKey(a.date).localeCompare(dateKey(b.date)) || Date.parse(String(a.date)) - Date.parse(String(b.date)));
         const p = paginate(entries, input.page ?? 1, input.limit ?? 50);
-        const linked = withLinks(p.page, SECTION[input.type]);
-        // An entry whose metadata was missing still has its numeric ID; link it directly.
-        const results = (linked.results as Json[]).map(e => {
-          if (typeof e.simkl_url === 'string') return e;
-          const id = entrySimklId(e);
-          return id ? { ...e, simkl_url: simklUrl(SECTION[input.type], { simkl_id: id }) } : e;
-        });
-        const when = input.year ? `${input.year}-${String(input.month).padStart(2, '0')}` : 'coming up';
+        const results = p.page;
+        const when = from ? `${from} to ${to} (${zone})` : input.year ? `${input.year}-${String(input.month).padStart(2, '0')}` : 'coming up';
         return {
           action: 'calendar',
-          heading: `Simkl ${{ tv: 'TV', anime: 'anime', movies: 'movie' }[input.type]} calendar, ${when}${input.only_my_library ? ' (your library)' : ''}`,
+          timezone: zone,
+          heading: `Simkl ${{ tv: 'TV', anime: 'anime', movies: 'movie', all: 'release' }[input.type]} calendar, ${when}${input.only_my_library ? ' (your library)' : ''}`,
           results,
           next_page: p.next_page,
           ...(synced ? { stale: synced.stale, ...syncedAt(synced.syncedAt) } : {}),
