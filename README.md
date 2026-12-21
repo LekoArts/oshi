@@ -191,7 +191,7 @@ Oshi offers eight lookup tools and four interactive views. The write addresses a
 | `simkl_search` | Find titles by name, by ID from another site (IMDb, TMDB, TVDB, MyAnimeList and others), or by file name. Pick a random title. Turn a link into a Simkl page. |
 | `simkl_get_item` | Show details of one movie, show or anime, with its episodes if you want. |
 | `simkl_discover` | Show what's trending on Simkl, new on DVD, best rated, premiering, airing, by genre, or recently changed. |
-| `simkl_calendar` | Find episodes and movie releases together or separately. Ask for upcoming releases, a month or a date range of up to 31 days. |
+| `simkl_calendar` | Find episodes and movie releases together or separately. Ask for upcoming releases, a month or a date range of up to 31 days. Combined public searches over 50 entries default to counts and up to five examples per category. Set `page: 1` to browse the full list. |
 | `simkl_get_watch_history` | Find what you watched today, yesterday or between two dates in your timezone. |
 | `simkl_get_library` | Show your library by type and status, what changed recently, your ratings, paused playbacks, and what others rated. |
 | `simkl_get_lists` | Show your lists and what is in them. |

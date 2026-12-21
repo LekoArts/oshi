@@ -68,7 +68,8 @@ export function calendarTool(deps: ToolDeps, show = false) {
     title: show ? 'Show Simkl calendar' : 'Check release dates',
     description: show ? 'Open the interactive calendar only when explicitly requested. Never use for research or ordinary questions.' :
       'Upcoming TV and anime episodes and movie releases from the Simkl calendar: the rolling window from now (already aired entries are left out), or a whole given month. ' +
-      'Use type all for combined dates in one call. Set only_my_library to see just the titles the user tracks.',
+      'For broad questions call once with type all, omitting page and limit. Large public results give counts and examples. ' +
+      'Use page 1 and follow next_page only for explicit complete listings. Use only_my_library only when asked about tracked titles, never alongside a general lookup.',
     inputSchema: calendarInput,
     outputSchema: readOutputSchema,
     mcp: { annotations: { ...READ_ANNOTATIONS, title: show ? 'Show Simkl calendar' : 'Check release dates' }, _meta: show ? { ui: { resourceUri: CALENDAR_URI } } : undefined },
@@ -130,9 +131,22 @@ export function calendarTool(deps: ToolDeps, show = false) {
           return date.length === 10 ? date : day(Date.parse(date));
         };
         entries.sort((a, b) => dateKey(a.date).localeCompare(dateKey(b.date)) || Date.parse(String(a.date)) - Date.parse(String(b.date)));
+        const when = from ? `${from} to ${to} (${zone})` : input.year ? `${input.year}-${String(input.month).padStart(2, '0')}` : 'coming up';
+        if (!show && !synced && input.type === 'all' && !input.page && !input.limit && input.detail !== 'full' && entries.length > 50) {
+          const counts = { tv: 0, anime: 0, movies: 0 };
+          const results = entries.filter(entry => {
+            const type = entry.media_type;
+            if (type !== 'tv' && type !== 'anime' && type !== 'movies') return false;
+            counts[type]++;
+            return counts[type] <= 5;
+          });
+          return {
+            action: 'calendar', timezone: zone, total: entries.length, counts, results, overview: true,
+            heading: `Simkl releases, ${when}: ${entries.length} entries (${counts.tv} TV, ${counts.anime} anime, ${counts.movies} movies). First five per category at most, not a complete list.`,
+          };
+        }
         const p = paginate(entries, input.page ?? 1, input.limit ?? 50);
         const results = p.page;
-        const when = from ? `${from} to ${to} (${zone})` : input.year ? `${input.year}-${String(input.month).padStart(2, '0')}` : 'coming up';
         return {
           action: 'calendar',
           timezone: zone,

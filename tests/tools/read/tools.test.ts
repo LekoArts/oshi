@@ -340,6 +340,23 @@ it('upgrades a warm snapshot once, filters recorded episodes on a DST day and re
   expect(rated.results).toMatchObject([{ latest_title_watch: true }, { episode: { episode: 3 } }, { episode: { episode: 2 } }, { episode: { episode: 1 } }]);
 });
 
+it('summarizes large combined calendars without hiding explicit pages or app results', async () => {
+  const h = await setup();
+  h.route({ 'GET /calendar/v2/{year}/{month}/{type}.json': () => json(200,
+    Array.from({ length: 340 }, (_, i) => ({ title: `Release ${i}`, date: '2026-03-08' }))) });
+  const input = { type: 'all', from: '2026-03-08' };
+  const summary = await exec(h, 'simkl_calendar', input);
+  expect(summary).toMatchObject({ overview: true, total: 1020, counts: { tv: 340, anime: 340, movies: 340 } });
+  expect(summary.results).toHaveLength(15);
+  expect(summary.next_page).toBeUndefined();
+  for (const result of [await exec(h, 'simkl_calendar', { ...input, page: 1 }),
+    await exec(h, 'simkl_calendar', { ...input, detail: 'full' }), await exec(h, 'simkl_show_calendar', input)]) {
+    expect(result.results).toHaveLength(50);
+    expect(result.next_page).toBe(2);
+  }
+  expect((await exec(h, 'simkl_calendar', { ...input, page: 21 })).results).toHaveLength(20);
+});
+
 it('combines dated calendar feeds before pagination without library or item calls', async () => {
   const h = await setup();
   h.route({ 'GET /calendar/v2/{year}/{month}/{type}.json': () => json(200, [{ title: 'In', date: '2026-03-09T03:59:59Z' }, { title: 'Out', date: '2026-03-09T04:00:00Z' }]) });

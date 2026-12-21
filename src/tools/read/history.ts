@@ -20,7 +20,7 @@ const inputSchema = z.object({
 export function historyTool(deps: ToolDeps) {
   return createTool({
     id: 'simkl_get_watch_history', title: 'Check viewing history',
-    description: 'For what the user watched today, yesterday or over a date range, use this alone. Newest first. Recorded episode dates and latest title watches only; not a complete rewatch log. Do not reconstruct history from library pages, playback or item details.',
+    description: 'For what the user watched today, yesterday or over a date range, call once without type to include movies, TV and anime together. Set refresh only for an explicit recheck. Newest first. Recorded episode dates and latest title watches only; not a complete rewatch log. Do not reconstruct history from library pages, playback or item details.',
     inputSchema, outputSchema: readOutputSchema, mcp: { annotations: { ...READ_ANNOTATIONS, title: 'Check viewing history' } },
     toModelOutput: toModelText,
     execute: async (input, context) => readResult(deps, undefined, async () => {

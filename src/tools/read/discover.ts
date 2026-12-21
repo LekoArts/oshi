@@ -65,7 +65,7 @@ export function discoverTool(deps: ToolDeps) {
     title: 'Discover on Simkl',
     description:
       'Browse Simkl catalog lists: trending, DVD releases, best-of, premieres, airing today, genre/country/network browsing, and catalog changes. ' +
-      'Return these results directly. Do not check library, ratings or watched status unless the user explicitly requests personalization or exclusions.',
+      'Use compact detail for titles and links. Return these results directly. Do not check library, ratings or watched status unless the user explicitly requests personalization or exclusions.',
     inputSchema: discoverInput,
     outputSchema: readOutputSchema,
     mcp: { annotations: { ...READ_ANNOTATIONS, title: 'Discover on Simkl' } },
