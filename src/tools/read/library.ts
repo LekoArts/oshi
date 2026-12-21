@@ -1,0 +1,143 @@
+import { LIBRARY_BOARD_URI } from '../../apps/resources';
+import { createTool } from '@mastra/core/tools';
+import { z } from 'zod';
+import { LIBRARY_TYPES, type LibraryType } from '../../simkl/library-sync';
+import type { Section } from '../../simkl/links';
+import { friendly, isObj, refreshInput, syncedAt, paginate, READ_ANNOTATIONS, readOutputSchema, required, toModelText, userCaller, withLinks, type ReadOutput, type ToolDeps } from '../shared';
+
+const ALL_RATINGS = '1,2,3,4,5,6,7,8,9,10';
+const MEDIA = z.enum(['movies', 'tv', 'anime']);
+const STATUS = z.enum(['watching', 'plantowatch', 'hold', 'completed', 'dropped']);
+
+const lookupItem = z
+  .object({
+    simkl: z.number().int().optional(),
+    imdb: z.string().max(20).optional(),
+    tmdb: z.union([z.string(), z.number()]).optional(),
+    tvdb: z.union([z.string(), z.number()]).optional(),
+    mal: z.union([z.string(), z.number()]).optional(),
+    anidb: z.union([z.string(), z.number()]).optional(),
+    type: z.enum(['show', 'movie', 'anime']).optional(),
+    season: z.number().int().min(0).optional(),
+    episode: z.number().int().min(1).optional(),
+  })
+  .describe('An item by any external ID; add season + episode for an episode-level check.');
+
+const WATCHED_STATUS = {
+  write: 'watched_status: whether specific titles or episodes are watched and their list. ',
+  read: 'watched_status: not available on this read-only connection (Simkl answers it only for write sign-ins); use items instead. ',
+};
+
+const libraryInputFor = (writeConnection: boolean) => z.object({
+  action: z
+    .enum(['items', 'activities', 'ratings', 'playback', 'watched_status', 'community_ratings'])
+    .describe(
+      "items: the user's library (watchlist, watching, completed…), kept in sync with Simkl. activities: when each part of the library last changed. " +
+        "ratings: the user's own ratings. playback: paused playback positions. " +
+        WATCHED_STATUS[writeConnection ? 'write' : 'read'] +
+        'community_ratings: Simkl ratings for the titles in a part of the library.',
+    ),
+  type: MEDIA.optional().describe('items/ratings/community_ratings: media type (default: all types).'),
+  status: STATUS.optional().describe('items: only this list. community_ratings: which list to rate (default all).'),
+  rating: z
+    .string()
+    .regex(/^(10|[1-9])(,(10|[1-9]))*$/)
+    .optional()
+    .describe('ratings: rating buckets, e.g. "10" or "8,9,10" (default: every rating).'),
+  date_from: z.string().max(30).optional().describe('ratings/playback: only entries since this ISO date.'),
+  playback_type: z.enum(['episodes', 'movies']).optional().describe('playback: only episodes or only movies.'),
+  items: z.array(lookupItem).min(1).max(100).optional().describe('watched_status: titles or episodes to check.'),
+  fields: z.string().max(100).optional().describe('community_ratings: comma-separated extra fields, e.g. "rank,simkl".'),
+  refresh: refreshInput.describe('items: check Simkl for changes now instead of using library data synced in the last 15 minutes.'),
+  page: z.number().int().min(1).optional().describe('items: page number (from next_page).'),
+  limit: z.number().int().min(1).max(200).optional().describe('items: entries per page (default 50).'),
+});
+
+
+const LIB: Record<'movies' | 'tv' | 'anime', LibraryType> = { movies: 'movies', tv: 'shows', anime: 'anime' };
+const SECTION: Record<LibraryType, Section> = { movies: 'movies', shows: 'tv', anime: 'anime' };
+
+/** writeConnection: the connection holds a media:write grant (write URLs); it only changes what the model is told. */
+export function libraryTool(deps: ToolDeps, writeConnection = true) {
+  return createTool({
+    id: 'simkl_get_library',
+    title: 'Get Simkl library',
+    description:
+      "Read the signed-in user's Simkl library: tracked items by list, recent activity, the user's ratings, paused playback, " +
+      (writeConnection ? 'watched status of specific titles, ' : '') +
+      'and community ratings. Results include each title’s simkl_url.',
+    inputSchema: libraryInputFor(writeConnection),
+    outputSchema: readOutputSchema,
+    mcp: { annotations: { ...READ_ANNOTATIONS, title: 'Get Simkl library' }, _meta: { ui: { resourceUri: LIBRARY_BOARD_URI } } },
+    toModelOutput: toModelText,
+    execute: async (input, context): Promise<ReadOutput> => {
+      const a = input.action;
+      try {
+        const user = await userCaller(deps, context);
+        const direct = (heading: string, results: { results: unknown; missing_links?: number }): ReadOutput => ({
+          action: a,
+          heading,
+          ...results,
+          next_page: null,
+          stale: false,
+          ...(user.quota ? { quota: user.quota } : {}),
+        });
+        switch (a) {
+          case 'items': {
+            const synced = await deps.library.sync(user.simklUserId, user.call, input.refresh ? { maxAgeMs: 0 } : {});
+            const rows = await deps.library.items(user.simklUserId, { type: input.type ? LIB[input.type] : undefined, status: input.status });
+            const p = paginate(rows, input.page ?? 1, input.limit ?? 50);
+            const linked = p.page.map(r => withLinks({ ...r.item, library_type: r.type }, SECTION[r.type]));
+            const missing = linked.reduce((n, l) => n + (l.missing_links ?? 0), 0);
+            return {
+              action: a,
+              heading: `Your Simkl library${input.status ? ` — ${input.status}` : ''}${input.type ? ` (${input.type})` : ''}: ${rows.length} item${rows.length === 1 ? '' : 's'}`,
+              results: linked.map(l => l.results),
+              next_page: p.next_page,
+              stale: synced.stale,
+              ...syncedAt(synced.syncedAt),
+              ...(missing ? { missing_links: missing } : {}),
+              ...(user.quota ? { quota: user.quota } : {}),
+            };
+          }
+          case 'activities':
+            return direct('Your Simkl library activity timestamps', { results: await user.call('GET /sync/activities') });
+          case 'ratings': {
+            // The type segment is required before a rating segment, and omitting the rating returns unrated rows too,
+            // so every rating is requested unless a date_from delta (which must omit it to report removals) is asked for.
+            const rating = input.rating ?? (input.date_from ? undefined : ALL_RATINGS);
+            // Without a rating segment the type is optional too: one untyped call covers every type.
+            const types: (LibraryType | undefined)[] = input.type ? [LIB[input.type]] : rating === undefined ? [undefined] : LIBRARY_TYPES;
+            const merged: Record<string, unknown[]> = {};
+            for (const type of types) {
+              const body = await user.call('GET /sync/ratings/{type}/{rating}', { params: { ...(type ? { type } : {}), rating, date_from: input.date_from } });
+              if (isObj(body)) for (const [k, v] of Object.entries(body)) if (Array.isArray(v)) (merged[k] ??= []).push(...v);
+            }
+            return direct(`Your Simkl ratings${input.rating ? ` (${input.rating})` : ''}`, withLinks(merged, input.type ? SECTION[LIB[input.type]] : 'tv'));
+          }
+          case 'playback': {
+            const params = { date_from: input.date_from };
+            const body = input.playback_type
+              ? await user.call('GET /sync/playback/{type}', { params: { ...params, type: input.playback_type } })
+              : await user.call('GET /sync/playback', { params });
+            return direct('Your paused playback on Simkl', withLinks(body ?? [], input.playback_type === 'movies' ? 'movies' : 'tv'));
+          }
+          case 'watched_status': {
+            const items = required(input.items, 'items', a);
+            // Simkl answers POST /sync/watched with 403 insufficient_scope for a media:read token.
+            if (!user.canWrite) throw new Error('watched_status needs a write-capable connection: Simkl only answers this lookup for media:write sign-ins. Use action "items" to see which list a title is in.');
+            const body = await user.call('POST /sync/watched', { body: items });
+            return direct('Watched status on Simkl', withLinks(body ?? [], 'tv'));
+          }
+          case 'community_ratings': {
+            const type = input.type ?? 'all';
+            const body = await user.call('GET /ratings/{type}', { params: { type, user_watchlist: input.status ?? 'all', fields: input.fields } });
+            return direct(`Simkl ratings for your ${input.status ?? 'library'}`, withLinks(body ?? [], type === 'all' ? 'tv' : SECTION[LIB[type]]));
+          }
+        }
+      } catch (err) {
+        return friendly(deps)(err);
+      }
+    },
+  });
+}

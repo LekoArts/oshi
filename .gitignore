@@ -1,0 +1,12 @@
+node_modules
+dist
+.mastra
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.duckdb
+*.duckdb.wal
+.mastracode
+.mastra-project.json

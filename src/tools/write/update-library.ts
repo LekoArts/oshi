@@ -1,0 +1,139 @@
+import { createTool } from '@mastra/core/tools';
+import { z } from 'zod';
+import { required, type ToolDeps } from '../shared';
+import { confirmSchema, runWrite, type WriteOptions } from './confirm';
+import { itemSchema, needItems, syncBody, WRITE_ANNOTATIONS, writeModelText, writeOutputSchema, type Field, type WritePlan } from './plan';
+
+const STATUS_LABEL = { watching: 'Watching', plantowatch: 'Plan to Watch', hold: 'On Hold', completed: 'Completed', dropped: 'Dropped' } as const;
+const IRREVERSIBLE = 'This cannot be undone.';
+
+const updateLibraryInput = z.object({
+  action: z
+    .enum(['add_to_list', 'add_history', 'remove_history', 'edit_history_dates', 'edit_history_memos', 'set_ratings', 'remove_ratings', 'remove_playback'])
+    .describe(
+      'add_to_list: put titles in a library status (needs `to`). add_history: log watches (movies, or shows/anime episodes via seasons). ' +
+        'remove_history: remove titles (or seasons/episodes) from your library and history. edit_history_dates / edit_history_memos: change dates or memos. ' +
+        'set_ratings / remove_ratings: rate 1-10 or clear ratings. remove_playback: delete a saved playback position (needs playback_id from simkl_get_library playback).',
+    ),
+  items: z.array(itemSchema).max(500).optional().describe('The titles to change (all actions except remove_playback).'),
+  to: z.enum(['watching', 'plantowatch', 'hold', 'completed', 'dropped']).optional().describe('add_to_list: the target library status. Movies accept only plantowatch, completed or dropped.'),
+  playback_id: z.number().int().positive().optional().describe('remove_playback: the playback entry ID.'),
+});
+type UpdateLibraryInput = z.infer<typeof updateLibraryInput>;
+
+export function updateLibraryPlan(input: UpdateLibraryInput): WritePlan {
+  switch (input.action) {
+    case 'add_to_list': {
+      const fields: Field[] = ['title', 'year'];
+      const items = needItems(input, fields);
+      const to = required(input.to, 'to', input.action);
+      // Simkl silently rewrites a movie's "watching" to "completed"; refuse instead of confirming a status that won't be stored.
+      if ((to === 'watching' || to === 'hold') && items.some(i => i.type === 'movie'))
+        throw new Error(`Movies can't be "${to}" on Simkl (a movie is either planned, completed or dropped). Use plantowatch, completed or dropped for movies.`);
+      const consequences = [`Titles already in your library move to ${STATUS_LABEL[to]}.`];
+      if (to === 'completed' && items.some(i => i.type !== 'movie'))
+        consequences.push('Shows that are still airing or not yet released are stored as Watching or Plan to Watch instead.');
+      if (to === 'completed') consequences.push('Marking as Completed also adds them to your watch history.');
+      return {
+        call: { key: 'POST /sync/add-to-list', body: syncBody(items, fields, { to }), batched: true },
+        summary: `Add to your Simkl library as ${STATUS_LABEL[to]}`,
+        items,
+        consequences,
+      };
+    }
+    case 'add_history': {
+      const fields: Field[] = ['title', 'year', 'watched_at', 'seasons'];
+      const items = needItems(input, fields);
+      return {
+        call: { key: 'POST /sync/history', body: syncBody(items, fields), batched: true },
+        summary: 'Log these as watched in your Simkl history',
+        items,
+        consequences: [
+          'Titles not yet in your library are added to it.',
+          'Anything already in your watch history stays as it is; this does not log a rewatch.',
+        ],
+      };
+    }
+    case 'remove_history': {
+      const fields: Field[] = ['title', 'year', 'seasons'];
+      const items = needItems(input, fields);
+      return {
+        call: { key: 'POST /sync/history/remove', body: syncBody(items, fields), batched: true },
+        summary: 'Remove from your Simkl library and watch history',
+        items,
+        consequences: ['Removing a title from your library also deletes its rating.', IRREVERSIBLE],
+      };
+    }
+    case 'edit_history_dates': {
+      const fields: Field[] = ['title', 'year', 'added_at', 'watched_at', 'seasons'];
+      const items = needItems(input, fields);
+      return {
+        call: { key: 'POST /sync/history/edit-dates', body: syncBody(items, fields), batched: true },
+        summary: 'Change the added/watched dates in your Simkl history',
+        items,
+        consequences: ['The current dates are overwritten.'],
+      };
+    }
+    case 'edit_history_memos': {
+      const fields: Field[] = ['title', 'year', 'memo'];
+      const items = needItems(input, fields);
+      for (const item of items) if (item.memo === undefined) throw new Error('Every item needs "memo" for action "edit_history_memos".');
+      return {
+        call: { key: 'POST /sync/history/edit-memos', body: syncBody(items, fields), batched: true },
+        summary: 'Change the memos on your Simkl library entries',
+        items,
+        consequences: ['The current memos are overwritten (an empty memo clears it).'],
+      };
+    }
+    case 'set_ratings': {
+      const fields: Field[] = ['rating'];
+      const items = needItems(input, fields);
+      for (const item of items) if (item.rating === undefined) throw new Error('Every item needs "rating" (1-10) for action "set_ratings".');
+      return {
+        call: { key: 'POST /sync/ratings', body: syncBody(items, fields), batched: true },
+        summary: 'Rate these titles on Simkl',
+        items,
+        consequences: [
+          'Any existing rating is replaced.',
+          'Titles not yet in your library are added to it (released movies as Completed, others by airing status).',
+        ],
+      };
+    }
+    case 'remove_ratings': {
+      const fields: Field[] = ['title', 'year'];
+      const items = needItems(input, fields);
+      return {
+        call: { key: 'POST /sync/ratings/remove', body: syncBody(items, fields), batched: true },
+        summary: 'Delete your Simkl ratings for these titles',
+        items,
+        consequences: [IRREVERSIBLE],
+      };
+    }
+    case 'remove_playback': {
+      const id = required(input.playback_id, 'playback_id', input.action);
+      return {
+        call: { key: 'DELETE /sync/playback/{id}', params: { id } },
+        summary: 'Delete a saved Simkl playback position',
+        items: [],
+        target: `Playback entry ${id}`,
+        consequences: ['Resuming from that position will no longer be possible.', IRREVERSIBLE],
+      };
+    }
+  }
+}
+
+export function updateLibraryTool(deps: ToolDeps, opts: WriteOptions) {
+  return createTool({
+    id: 'simkl_update_library',
+    title: 'Update Simkl library',
+    description:
+      'Change the signed-in user\'s Simkl library: statuses, watch history, dates, memos, ratings and playback positions. ' +
+      (opts.approvals ? 'The user confirms each change in a form before anything is sent to Simkl.' : 'Changes are applied immediately.'),
+    inputSchema: updateLibraryInput,
+    outputSchema: writeOutputSchema,
+    resumeSchema: confirmSchema,
+    mcp: { annotations: { ...WRITE_ANNOTATIONS, title: 'Update Simkl library' } },
+    toModelOutput: writeModelText,
+    execute: async (input, context) => runWrite(deps, opts, 'simkl_update_library', input, context, updateLibraryPlan(input)),
+  });
+}
