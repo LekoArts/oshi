@@ -71,7 +71,7 @@ export async function setup(opts: { instances?: number; now?: () => number } = {
     const mcp = Object.fromEntries(
       (Object.keys(MODES) as Mode[]).map(mode => [
         MODES[mode].serverId,
-        createSimklServer(mode, { ...deps, log: new EventLog({ db, now: opts.now }), approvals, requestStateKey: STATE_KEY, unconfirmedUrl: 'http://localhost/api/mcp/simkl-write-unconfirmed/mcp' }),
+        createSimklServer(mode, { ...deps, publicBaseUrl: 'https://oshi.example.test', log: new EventLog({ db, now: opts.now }), approvals, requestStateKey: STATE_KEY, unconfirmedUrl: 'http://localhost/api/mcp/simkl-write-unconfirmed/mcp' }),
       ]),
     );
     const http = createServer(async (req, res) => {

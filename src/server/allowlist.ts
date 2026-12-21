@@ -1,6 +1,7 @@
 import { registerApiRoute, type ContextWithMastra as Context } from '@mastra/core/server';
 
 type Next = () => Promise<void>;
+import { logoPng } from '../apps/resources';
 import { WindowLimiter } from '../auth/rate-limit';
 import { MODES, mcpPath, prmPath, type Mode } from './modes';
 
@@ -126,6 +127,13 @@ export function createAllowlistMiddleware(opts: AllowlistOptions) {
     const path = c.req.path;
     const method = c.req.method;
 
+    if (path === '/logo.png' && (method === 'GET' || method === 'HEAD')) {
+      const rejected = guardRequest(c, opts, { checkOrigin: false });
+      if (rejected) return rejected;
+      return new Response(method === 'HEAD' ? null : logoPng, {
+        headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff' },
+      });
+    }
     if (path === '/health' && (method === 'GET' || method === 'HEAD')) return next();
     // Public OAuth routes normally bypass server middleware (requiresAuth: false) and carry their own route guard.
     if (OAUTH_ROUTES.has(`${method} ${path}`)) return next();

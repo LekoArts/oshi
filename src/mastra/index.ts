@@ -52,7 +52,7 @@ const mcpRateLimit = {
   limiter: new WindowLimiter(parseRateLimitPerMin(process.env.MCP_RATE_LIMIT_PER_MIN)),
   grantFor: async (token: string, resource: string) => (await oauth.authenticate(token, resource))?.grantId ?? null,
 };
-const serverDeps = { sessions, client: simklClient, library, log, onError, approvals, requestStateKey, unconfirmedUrl };
+const serverDeps = { publicBaseUrl, sessions, client: simklClient, library, log, onError, approvals, requestStateKey, unconfirmedUrl };
 
 const mcpServers = Object.fromEntries(enabledModes.map(mode => [MODES[mode].serverId, createSimklServer(mode, serverDeps)]));
 

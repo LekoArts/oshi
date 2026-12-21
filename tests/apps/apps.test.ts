@@ -38,6 +38,14 @@ async function envelope(serverId: string) {
   return list;
 }
 
+it('announces the configured HTTPS icon in modern discovery', async () => {
+  const h = await setup();
+  const { client } = await connect(h.instances[0]!, 'simkl');
+  expect(Object.values(client.getServerInfo())[0]?.icons).toEqual([
+    { src: 'https://oshi.example.test/logo.png', mimeType: 'image/png', sizes: ['90x90'] },
+  ]);
+});
+
 describe('MCP Apps', () => {
   for (const serverId of ['simkl', 'simkl-write', 'simkl-write-unconfirmed']) {
     it(`${serverId}: resources/list has the 3 ui:// apps with the MCP App MIME type and image CSP`, async () => {

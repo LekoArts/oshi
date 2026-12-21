@@ -213,6 +213,12 @@ describe('a directly reachable public https server (TRUST_PROXY_HEADERS unset)',
     expect(await rawRequest(`${server.baseUrl}${prm}`, 'GET', { host: 'internal.example', 'x-mastra-public-host': 'oshi.example.test' })).toBe(403);
   });
 
+  it('checks the public host before serving the icon', async () => {
+    const url = `${server.baseUrl}/logo.png`;
+    expect(await rawRequest(url, 'GET', { host: 'internal.example' })).toBe(403);
+    expect(await rawRequest(url, 'GET', { host: 'oshi.example.test' })).toBe(200);
+  });
+
   it('accepts its own Host', async () => {
     expect(await rawRequest(`${server.baseUrl}${prm}`, 'GET', { host: 'oshi.example.test' })).toBe(200);
   });

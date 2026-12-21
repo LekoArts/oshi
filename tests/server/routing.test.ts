@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { MCPClient } from '@mastra/mcp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startBuiltServer, type BuiltServer } from '../helpers/built-server';
@@ -16,6 +17,16 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   await server?.stop();
+});
+
+it('serves the public Prism PNG without a bearer token', async () => {
+  const url = `${server.baseUrl}/logo.png`;
+  const response = await fetch(url);
+  expect(response.status).toBe(200);
+  expect(response.headers.get('content-type')).toBe('image/png');
+  expect(Buffer.from(await response.arrayBuffer())).toEqual(readFileSync('logo.png'));
+  expect((await fetch(url, { method: 'HEAD' })).status).toBe(200);
+  expect((await fetch(url, { method: 'POST' })).status).toBe(404);
 });
 
 describe.each(SERVERS)('MCP server $id', ({ id, scope }) => {
@@ -57,6 +68,10 @@ describe.each(SERVERS)('MCP server $id', ({ id, scope }) => {
     });
     try {
       const toolsets = await client.listToolsets();
+      expect(client.getServerInfo().s?.icons).toEqual([{
+        src: `data:image/png;base64,${readFileSync('logo.png', 'base64')}`,
+        mimeType: 'image/png', sizes: ['90x90'],
+      }]);
       expect(Object.keys(toolsets.s ?? {}).sort()).toEqual(
         id === 'simkl' ? READ_TOOLS : [...READ_TOOLS, 'simkl_manage_lists', 'simkl_update_library'].sort(),
       );

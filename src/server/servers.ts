@@ -1,5 +1,5 @@
 import { MCPServer } from '@mastra/mcp';
-import { appResources } from '../apps/resources';
+import { appResources, logoPng } from '../apps/resources';
 import { episodeAiringEvent, EPISODE_AIRING } from '../events/episode-airing';
 import { libraryChangedEvent, LIBRARY_CHANGED, type EventDeps } from '../events/library-changed';
 import { calendarTool } from '../tools/read/calendar';
@@ -18,6 +18,7 @@ const VERSION = '1.0.0';
 const REQUEST_STATE_TTL_SECONDS = 600;
 
 interface ServerDeps extends EventDeps {
+  publicBaseUrl?: string;
   approvals: Approvals;
   /** Shared HMAC key for input_required continuations (MCP_REQUEST_STATE_KEY). */
   requestStateKey: string;
@@ -59,6 +60,11 @@ export function createSimklServer(mode: Mode, deps: ServerDeps): MCPServer {
     id: serverId,
     name: serverId,
     version: VERSION,
+    icons: [{
+      src: deps.publicBaseUrl?.startsWith('https:') ? `${deps.publicBaseUrl}/logo.png` : `data:image/png;base64,${logoPng.toString('base64')}`,
+      mimeType: 'image/png',
+      sizes: ['90x90'],
+    }],
     description: `Simkl (${MODES[mode].label})`,
     tools: toolsFor(mode, deps),
     toolResult: { modelOutput: true },

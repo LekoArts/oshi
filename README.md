@@ -1,4 +1,4 @@
-# Oshi
+# <img src="./logo.svg" width="32" height="32" align="absmiddle" alt=""> Oshi
 
 Oshi lets an AI assistant use your [Simkl](https://simkl.com) account. Simkl is a service that tracks the movies, TV shows and anime you watch.
 
