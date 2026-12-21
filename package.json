@@ -1,0 +1,31 @@
+{
+  "name": "oshi",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "mastra dev",
+    "build": "mastra build",
+    "start": "mastra start",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@libsql/client": "0.18.0",
+    "@mastra/core": "1.91.0",
+    "@mastra/libsql": "1.35.1",
+    "@mastra/mcp": "2.13.2",
+    "@mastra/observability": "1.25.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "latest",
+    "mastra": "1.44.1",
+    "playwright": "1.66.1",
+    "tsx": "4.23.16",
+    "typescript": "^6.0.3",
+    "vitest": "5.1.2"
+  }
+}

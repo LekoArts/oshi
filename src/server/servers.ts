@@ -1,0 +1,73 @@
+import { MCPServer } from '@mastra/mcp';
+import { appResources } from '../apps/resources';
+import { episodeAiringEvent, EPISODE_AIRING } from '../events/episode-airing';
+import { libraryChangedEvent, LIBRARY_CHANGED, type EventDeps } from '../events/library-changed';
+import { calendarTool } from '../tools/read/calendar';
+import { discoverTool } from '../tools/read/discover';
+import { getItemTool } from '../tools/read/get-item';
+import { libraryTool } from '../tools/read/library';
+import { listsTool, profileTool } from '../tools/read/lists-profile';
+import { searchTool } from '../tools/read/search';
+import type { ToolDeps } from '../tools/shared';
+import type { Approvals, WriteOptions } from '../tools/write/confirm';
+import { manageListsTool } from '../tools/write/manage-lists';
+import { updateLibraryTool } from '../tools/write/update-library';
+import { MODES, type Mode } from './modes';
+
+const VERSION = '1.0.0';
+const REQUEST_STATE_TTL_SECONDS = 600;
+
+interface ServerDeps extends EventDeps {
+  approvals: Approvals;
+  /** Shared HMAC key for input_required continuations (MCP_REQUEST_STATE_KEY). */
+  requestStateKey: string;
+  /** The unconfirmed-write MCP URL, offered to clients that can't show confirmation forms (when that mode is enabled). */
+  unconfirmedUrl?: string;
+}
+
+export function readTools(deps: ToolDeps, writeConnection = false) {
+  return {
+    simkl_search: searchTool(deps),
+    simkl_get_item: getItemTool(deps),
+    simkl_discover: discoverTool(deps),
+    simkl_calendar: calendarTool(deps),
+    simkl_get_library: libraryTool(deps, writeConnection),
+    simkl_get_lists: listsTool(deps),
+    simkl_get_profile: profileTool(deps),
+  };
+}
+
+export function writeTools(deps: ToolDeps, opts: WriteOptions) {
+  return {
+    simkl_update_library: updateLibraryTool(deps, opts),
+    simkl_manage_lists: manageListsTool(deps, opts),
+  };
+}
+
+function toolsFor(mode: Mode, deps: ServerDeps) {
+  if (mode === 'read') return readTools(deps);
+  const opts: WriteOptions = {
+    approvals: mode === 'write' ? deps.approvals : undefined,
+    noFormHint: deps.unconfirmedUrl ? `connect to ${deps.unconfirmedUrl}` : "use this server's unconfirmed-write URL",
+  };
+  return { ...readTools(deps, true), ...writeTools(deps, opts) };
+}
+
+export function createSimklServer(mode: Mode, deps: ServerDeps): MCPServer {
+  const { serverId } = MODES[mode];
+  return new MCPServer({
+    id: serverId,
+    name: serverId,
+    version: VERSION,
+    description: `Simkl (${MODES[mode].label})`,
+    tools: toolsFor(mode, deps),
+    toolResult: { modelOutput: true },
+    requestState: { key: deps.requestStateKey, ttlSeconds: REQUEST_STATE_TTL_SECONDS },
+    appResources: appResources(),
+    appsRequireClientSupport: true,
+    events: {
+      [LIBRARY_CHANGED]: libraryChangedEvent(deps),
+      [EPISODE_AIRING]: episodeAiringEvent(deps),
+    },
+  });
+}

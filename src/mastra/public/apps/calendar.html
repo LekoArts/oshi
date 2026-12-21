@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https://wsrv.nl https://simkl.in">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simkl calendar</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --fg: var(--color-text-primary, CanvasText);
+    --muted: var(--color-text-secondary, color-mix(in srgb, CanvasText 62%, Canvas));
+    --surface-hover: color-mix(in srgb, CanvasText 6%, Canvas);
+    --line: color-mix(in srgb, CanvasText 10%, transparent);
+  }
+  body { margin: 0; font: 14px/1.4 var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif); color: var(--fg); background: var(--color-background-primary, Canvas); -webkit-font-smoothing: antialiased; }
+  a { color: inherit; text-decoration: none; }
+  a:focus-visible { outline: 2px solid var(--color-ring-primary, Highlight); outline-offset: -2px; border-radius: 6px; }
+  h1 { margin: 0; padding: 16px 16px 4px; font-size: 1rem; font-weight: 650; letter-spacing: -.01em; overflow-wrap: anywhere; text-wrap: balance; }
+  .days { margin: 0; padding: 4px 8px 12px; }
+  .day h2 { display: flex; align-items: baseline; gap: 8px; margin: 12px 8px 4px; font-size: .8125rem; font-weight: 600; }
+  .day h2 .date { color: var(--muted); font-weight: 500; }
+  .day ol { list-style: none; margin: 0; padding: 0; }
+  .row { display: grid; grid-template-columns: 4.75rem 32px minmax(0, 1fr); gap: 10px; align-items: center; padding: 4px 8px; border-radius: 6px; transition: background-color 150ms ease; }
+  @media (hover: hover) and (pointer: fine) { a:hover .row { background: var(--surface-hover); } }
+  .time { font-size: .75rem; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+  .thumb { display: grid; place-items: center; width: 32px; height: 47px; border-radius: 4px; object-fit: cover; background: var(--line); color: var(--muted); outline: 1px solid var(--line); outline-offset: -1px; }
+  .thumb svg { width: 14px; height: 14px; }
+  .text { min-width: 0; display: grid; gap: 1px; }
+  .t { font-size: .8125rem; font-weight: 550; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .s { font-size: .75rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .note { margin: 0; padding: 0 16px 12px; font-size: .75rem; color: var(--muted); }
+  .empty { margin: 0; padding: 16px; color: var(--muted); }
+  .attr { margin: 0; padding: 10px 16px; border-top: 1px solid var(--line); font-size: .75rem; color: var(--muted); }
+  .attr .brand { display: inline-flex; align-items: center; gap: 6px; font-weight: 550; }
+  @media (hover: hover) and (pointer: fine) { .attr a:hover { color: var(--fg); } }
+  .attr .mark { border-radius: 4px; outline: 1px solid var(--line); outline-offset: -1px; }
+  @media (max-width: 360px) { .row { grid-template-columns: 3.75rem 32px minmax(0, 1fr); } }
+  @media (prefers-reduced-motion: reduce) { .row { transition: none; } }
+</style>
+</head>
+<body>
+<main id="root"><p class="empty">Loading…</p></main>
+<script>
+(() => {
+  'use strict';
+  const host = window.parent;
+  let nextId = 1;
+  const pending = new Map();
+  const send = msg => host.postMessage(Object.assign({ jsonrpc: '2.0' }, msg), '*');
+  const request = (method, params) => new Promise((resolve, reject) => { const id = nextId++; pending.set(id, { resolve, reject }); send({ id, method, params }); });
+  const notify = (method, params) => send({ method, params });
+
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = String(text); return n; };
+  const str = (v, max) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, max || 300) : typeof v === 'number' ? String(v) : '';
+  const isSimklUrl = u => typeof u === 'string' && /^https:\/\/simkl\.com\//.test(u);
+  const posterSrc = p => typeof p === 'string' && /^[0-9a-z]+\/[0-9a-z]+$/i.test(p) ? 'https://wsrv.nl/?url=https://simkl.in/posters/' + p + '_m.webp&q=90' : null;
+  const link = (url, child) => {
+    if (!isSimklUrl(url)) return child;
+    const a = el('a'); a.href = url; a.rel = 'noopener noreferrer'; a.target = '_blank';
+    a.addEventListener('click', e => { e.preventDefault(); request('ui/open-link', { url }).catch(() => {}); });
+    a.append(child); return a;
+  };
+  const poweredBy = () => {
+    const mark = el('img', 'mark'); mark.src = 'https://wsrv.nl/?url=https://us.simkl.in/img_favicon/v2/favicon-192x192.png&w=36'; mark.alt = 'Simkl'; mark.width = 16; mark.height = 16;
+    const a = link('https://simkl.com/', el('span', 'brand')); a.firstChild.append(mark, document.createTextNode('Powered by Simkl'));
+    const p = el('footer', 'attr'); p.append(a); return p;
+  };
+
+  const dayFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+  const weekdayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'long' });
+  const timeFmt = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+  const relFmt = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+  const utc = fmt => new Intl.DateTimeFormat(undefined, Object.assign({}, fmt.resolvedOptions(), { timeZone: 'UTC' }));
+  const dayFmtUtc = utc(dayFmt), weekdayFmtUtc = utc(weekdayFmt);
+
+  // A date-only release ("2026-12-25") is a calendar day, not midnight UTC: show it as that day, with no time.
+  function when(e) {
+    const raw = typeof e.date === 'string' ? e.date : typeof e.release_date === 'string' ? e.release_date : '';
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(raw);
+    const d = new Date(dateOnly ? raw + 'T00:00:00Z' : raw);
+    if (!raw || isNaN(d)) return null;
+    const key = dateOnly ? raw : [d.getFullYear(), d.getMonth() + 1, d.getDate()].join('-');
+    const local = dateOnly ? new Date(+raw.slice(0, 4), +raw.slice(5, 7) - 1, +raw.slice(8, 10)) : new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const offset = Math.round((local - today) / 86400000);
+    return {
+      key,
+      weekday: Math.abs(offset) <= 1 ? cap(relFmt.format(offset, 'day')) : (dateOnly ? weekdayFmtUtc : weekdayFmt).format(d),
+      date: (dateOnly ? dayFmtUtc : dayFmt).format(d),
+      time: dateOnly ? '' : timeFmt.format(d),
+    };
+  }
+  // Placeholder glyph for rows without a poster, matching the library board: a film frame for movies, a screen otherwise.
+  const ICON = { movie: 'M3 2.5h10v11H3zM3 5.5h10M3 10.5h10M5.5 2.5v3M10.5 2.5v3M5.5 10.5v3M10.5 10.5v3', tv: 'M2 4.5h12v8H2zM6 14h4M5.5 1.5L8 4.5l2.5-3' };
+  const glyph = movie => {
+    const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'), path = document.createElementNS(ns, 'path');
+    svg.setAttribute('viewBox', '0 0 16 16'); svg.setAttribute('aria-hidden', 'true');
+    path.setAttribute('d', movie ? ICON.movie : ICON.tv); path.setAttribute('fill', 'none'); path.setAttribute('stroke', 'currentColor'); path.setAttribute('stroke-width', '1.25'); path.setAttribute('stroke-linejoin', 'round'); path.setAttribute('stroke-linecap', 'round');
+    svg.append(path); return svg;
+  };
+  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+
+  // Sports and daily shows number seasons by year and title episodes by date; neither adds anything beside the day heading.
+  function episodeLabel(ep) {
+    if (!ep || ep.episode == null) return '';
+    const season = Number(ep.season), number = str(ep.episode);
+    const code = Number.isFinite(season) && season > 0 && season < 1900 ? 'S' + season + ' E' + number : 'Episode ' + number;
+    const title = str(ep.title, 120).trim();
+    const redundant = !title || /^episode\s*\d+$/i.test(title) || /^\d{1,4}[\/.-]\d{1,2}[\/.-]\d{1,4}$/.test(title);
+    return redundant ? code : code + ' \u00b7 ' + title;
+  }
+
+  function entry(e, w, showTime) {
+    const row = el('div', 'row');
+    row.append(el('span', 'time', showTime && w ? w.time : ''));
+    const src = posterSrc(e.poster);
+    if (src) { const img = el('img', 'thumb'); img.src = src; img.alt = ''; img.width = 32; img.height = 47; img.loading = 'lazy'; row.append(img); }
+    else { const ph = el('div', 'thumb'); ph.append(glyph(!e.episode)); row.append(ph); }
+    const text = el('div', 'text');
+    text.append(el('div', 't', str(e.title, 200) || 'Untitled'));
+    const ep = e.episode && typeof e.episode === 'object' ? e.episode : null;
+    const sub = [episodeLabel(ep), str(e.network, 60)].filter(Boolean).join(' \u00b7 ');
+    if (sub) text.append(el('div', 's', sub));
+    row.append(text);
+    return link(ep && isSimklUrl(ep.simkl_url) ? ep.simkl_url : e.simkl_url, row);
+  }
+
+  function render(data) {
+    const root = document.getElementById('root');
+    const items = data && Array.isArray(data.results) ? data.results : null;
+    if (!items) { root.replaceChildren(el('p', 'empty', 'No calendar to show.')); return; }
+    const out = [el('h1', null, str(data.heading, 200) || 'Simkl calendar')];
+    if (!items.length) out.push(el('p', 'empty', 'Nothing scheduled.'));
+    else {
+      const days = el('div', 'days');
+      let section = null, list = null, lastDay = null, lastTime = null;
+      for (const e of items.slice(0, 100)) {
+        const w = when(e);
+        const day = w ? w.key : '';
+        if (!section || day !== lastDay) {
+          section = el('section', 'day');
+          const h2 = el('h2', null, w ? w.weekday : 'Date unknown');
+          if (w) h2.append(el('span', 'date', w.date));
+          list = el('ol');
+          section.append(h2, list); days.append(section);
+          lastDay = day; lastTime = null;
+        }
+        // Show a time only where it changes, like a schedule.
+        const time = w ? w.time : '';
+        const li = el('li'); li.append(entry(e, w, time !== lastTime)); list.append(li);
+        lastTime = time;
+      }
+      out.push(days);
+    }
+    if (data.next_page) out.push(el('p', 'note', 'More on page ' + str(data.next_page) + '.'));
+    if (data.stale) out.push(el('p', 'note', 'Showing the last synced copy; Simkl is still syncing.'));
+    out.push(poweredBy());
+    root.replaceChildren(...out);
+    reportSize();
+  }
+
+  function applyContext(ctx) {
+    const vars = ctx && ctx.styles && ctx.styles.variables;
+    if (vars && typeof vars === 'object') for (const [k, v] of Object.entries(vars)) if (/^--[a-z0-9-]+$/.test(k) && typeof v === 'string') document.documentElement.style.setProperty(k, v);
+    if (ctx && (ctx.theme === 'light' || ctx.theme === 'dark')) document.documentElement.style.colorScheme = ctx.theme;
+  }
+
+  function reportSize() { notify('ui/notifications/size-changed', { height: Math.ceil(document.documentElement.getBoundingClientRect().height) }); }
+
+  window.addEventListener('message', e => {
+    if (e.source !== host) return;
+    const m = e.data;
+    if (!m || m.jsonrpc !== '2.0') return;
+    if (!m.method && m.id != null && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); if (m.error) p.reject(m.error); else p.resolve(m.result); return; }
+    if (m.method === 'ui/notifications/tool-result') render(m.params && m.params.structuredContent);
+    else if (m.method === 'ui/notifications/host-context-changed') applyContext(m.params);
+    else if (m.method === 'ui/resource-teardown' && m.id != null) send({ id: m.id, result: {} });
+    else if (m.method && m.id != null) send({ id: m.id, error: { code: -32601, message: 'Method not found' } });
+  });
+
+  new ResizeObserver(reportSize).observe(document.body);
+  request('ui/initialize', { appInfo: { name: 'simkl-calendar', version: '1.0.0' }, appCapabilities: {}, protocolVersion: '2026-01-26' })
+    .then(r => { applyContext(r && r.hostContext); notify('ui/notifications/initialized', {}); })
+    .catch(() => {});
+})();
+</script>
+</body>
+</html>
