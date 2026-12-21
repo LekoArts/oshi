@@ -91,6 +91,33 @@ describe('Client ID Metadata Documents', () => {
     expect(meta.client_name).toBe('Meta Client');
   });
 
+  it('shows write consent for ChatGPT without enabling its additional JWT bearer grant', async () => {
+    const clientId = 'https://chatgpt.com/oauth/client.json';
+    const redirectUri = 'https://chatgpt.com/connector_platform_oauth_redirect';
+    const jwt = 'urn:ietf:params:oauth:grant-type:jwt-bearer';
+    const metadata = doc({
+      client_id: clientId, client_name: 'ChatGPT', redirect_uris: [redirectUri],
+      grant_types: ['authorization_code', 'refresh_token', jwt], response_types: ['code'],
+      token_endpoint_auth_method: 'private_key_jwt', token_endpoint_auth_methods_supported: ['none', 'private_key_jwt'],
+    });
+    const h = await createHarness({ extra: { cimd: { resolve: publicResolve, transport: ok(metadata) } } });
+    const c = await openConsent(h.send, authorizeUrl(BASE, {
+      clientId, redirectUri, resource: RES.write, challenge: challengeOf(newVerifier()), extra: { scope: 'simkl.write' },
+    }));
+    expect(c.res.status).toBe(200);
+    expect(c.html).toContain('ChatGPT');
+    const res = await h.send(new Request(`${BASE}/oauth/token`, {
+      method: 'POST', body: new URLSearchParams({ client_id: clientId, grant_type: jwt }),
+    }));
+    expect(await res.json()).toMatchObject({ error: 'unsupported_grant_type' });
+  });
+
+  it.each([['refresh_token'], ['authorization_code', null], ['authorization_code', '']])(
+    'rejects incompatible or malformed CIMD grants %j', async (...grant_types) => {
+      await expect(fetchClientMetadata(ID, { resolve: publicResolve, transport: ok(doc({ grant_types })) })).rejects.toThrow(/authorization_code/);
+    },
+  );
+
   it('pins the connection to the vetted address', async () => {
     let pinned = '';
     await fetchClientMetadata(ID, { resolve: publicResolve, transport: async (_u, a) => ((pinned = a.address), { status: 200, contentType: 'application/json', body: doc() }) });

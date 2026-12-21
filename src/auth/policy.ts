@@ -38,7 +38,7 @@ const MAX_CLIENT_NAME = 200;
 export type ClientMetadata = { redirect_uris: string[]; client_name: string | null };
 
 /** Validates RFC 7591 / CIMD client metadata. Returns an RFC 7591 error description on failure. */
-export function validateClientMetadata(body: unknown): { ok: true; value: ClientMetadata } | { ok: false; error: string } {
+export function validateClientMetadata(body: unknown, source: 'dcr' | 'cimd'): { ok: true; value: ClientMetadata } | { ok: false; error: string } {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { ok: false, error: 'Body must be a JSON object' };
   const b = body as Record<string, unknown>;
   const uris = b.redirect_uris;
@@ -55,7 +55,13 @@ export function validateClientMetadata(body: unknown): { ok: true; value: Client
   }
   const grantTypes = b.grant_types;
   if (grantTypes !== undefined) {
-    if (!Array.isArray(grantTypes) || grantTypes.some(g => g !== 'authorization_code' && g !== 'refresh_token')) {
+    // A published document describes capabilities across servers, not a request to register every grant here.
+    if (source === 'cimd') {
+      if (!Array.isArray(grantTypes) || !grantTypes.includes('authorization_code') ||
+          grantTypes.some(g => typeof g !== 'string' || !g.trim())) {
+        return { ok: false, error: 'grant_types must be a list of strings including authorization_code' };
+      }
+    } else if (!Array.isArray(grantTypes) || grantTypes.some(g => g !== 'authorization_code' && g !== 'refresh_token')) {
       return { ok: false, error: 'Only authorization_code and refresh_token grants are supported' };
     }
   }

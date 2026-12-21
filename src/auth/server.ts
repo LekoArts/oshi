@@ -210,7 +210,7 @@ export class OAuthServer {
     } catch {
       return oauthError('invalid_client_metadata', 'Body must be JSON');
     }
-    const checked = validateClientMetadata(body);
+    const checked = validateClientMetadata(body, 'dcr');
     if (!checked.ok) {
       const code = /redirect/.test(checked.error) ? 'invalid_redirect_uri' : 'invalid_client_metadata';
       return oauthError(code, checked.error);

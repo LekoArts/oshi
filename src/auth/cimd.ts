@@ -164,7 +164,7 @@ export async function fetchClientMetadata(
   if (Array.isArray(uris) && uris.some(u => !isAllowedRedirectUri(u))) {
     throw new CimdError('Client metadata document lists a disallowed redirect URI');
   }
-  const checked = validateClientMetadata(doc);
+  const checked = validateClientMetadata(doc, 'cimd');
   if (!checked.ok) throw new CimdError(`Client metadata document is invalid: ${checked.error}`);
   return checked.value;
 }
