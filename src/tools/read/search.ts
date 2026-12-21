@@ -4,7 +4,7 @@ import type { RedirectResult } from '../../simkl/client';
 import { SIMKL_WEB_BASE } from '../../simkl/client';
 import type { Section } from '../../simkl/links';
 import {
-  friendly,
+  readResult, detailInput,
   nextPageFromHeaders,
   userCaller,
   READ_ANNOTATIONS,
@@ -23,6 +23,7 @@ const externalIds = z
   .describe('External IDs, e.g. { "imdb": "tt0111161" } or { "tmdb": 278 }. At least one.');
 
 const searchInput = z.object({
+  detail: detailInput,
   action: z
     .enum(['text', 'by_id', 'by_file', 'random', 'resolve_link'])
     .describe(
@@ -73,7 +74,7 @@ export function searchTool(deps: ToolDeps) {
     toModelOutput: toModelText,
     execute: async (input, context): Promise<ReadOutput> => {
       const a = input.action;
-      try {
+      return readResult(deps, input.detail, async () => {
         const { call } = await userCaller(deps, context);
         if (a === 'text') {
           let headers: Headers | undefined;
@@ -122,9 +123,7 @@ export function searchTool(deps: ToolDeps) {
           heading: location ? `Resolved link: ${location}` : 'No matching Simkl item',
           results: location ? { title: input.title, url: location, ...(simkl_url ? { simkl_url } : {}) } : null,
         };
-      } catch (err) {
-        return friendly(deps)(err);
-      }
+      });
     },
   });
 }

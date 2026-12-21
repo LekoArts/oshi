@@ -13,6 +13,7 @@ export interface ToolDeps {
   sessions: SimklSessions;
   client: SimklClient;
   library: LibrarySync;
+  lists: import('../simkl/list-cache').ListCache;
   now?: () => number;
 }
 
@@ -194,7 +195,7 @@ export function footer(out: Json): string[] {
   if (out.stale === true) lines.push('Note: another request was updating your library, so this may be slightly out of date.');
   if (typeof out.synced_at === 'string') {
     const mins = Math.max(0, Math.floor((Date.now() - Date.parse(out.synced_at)) / 60_000));
-    lines.push(`Library data checked against Simkl ${mins < 1 ? 'just now' : `${mins} min ago`}; pass refresh: true to check again now.`);
+    lines.push(`Data checked against Simkl ${mins < 1 ? 'just now' : `${mins} min ago`}; pass refresh: true to check again now.`);
   }
   const q = out.quota;
   if (isObj(q)) lines.push(`Simkl daily allowance: ${q.remaining} of ${q.limit} requests left.`);
@@ -220,11 +221,41 @@ export function quotaText(deps: ToolDeps, err: SimklQuotaError): string {
   );
 }
 
-export function friendly(deps: ToolDeps) {
-  return (err: unknown): never => {
+export const detailInput = z.enum(['compact', 'full']).optional().describe('Compact by default. Use full to include all available fields, such as list notes and external IDs.');
+
+const mediaFields = new Set([
+  'title', 'year', 'type', 'poster', 'ids', 'simkl_url', 'status', 'user_rating', 'position', 'rank', 'release_date',
+  'date', 'episode', 'season', 'air_date', 'aired_at', 'runtime', 'library_type', 'watched_episodes_count', 'total_episodes_count',
+]);
+
+function compact(value: unknown, action: string): unknown {
+  if (Array.isArray(value)) return value.map(v => compact(v, action));
+  if (!isObj(value)) return value;
+  const media = isObj(value.ids) && typeof value.title === 'string';
+  const entries = Object.entries(value).filter(([key]) => {
+    if (action === 'list' || action === 'user_lists') {
+      if (['top_items', 'description', 'private_tags', 'tags', 'note'].includes(key)) return false;
+      if (media) return mediaFields.has(key);
+    }
+    if (!media) return true;
+    if (['fanart', 'logo', 'images', 'recommendations', 'trailers', 'cast', 'translations', 'alternative_titles'].includes(key)) return false;
+    return key !== 'overview' || action === 'get';
+  });
+  return Object.fromEntries(entries.map(([key, v]) => {
+    if (media && key === 'ids' && isObj(v) && (v.simkl || v.simkl_id))
+      return [key, Object.fromEntries(Object.entries(v).filter(([k]) => k === 'simkl' || k === 'simkl_id'))];
+    return [key, compact(v, action)];
+  }));
+}
+
+export async function readResult(deps: ToolDeps, detail: z.infer<typeof detailInput>, load: () => Promise<ReadOutput>): Promise<ReadOutput> {
+  try {
+    const out = await load();
+    return detail === 'full' ? out : { ...out, results: compact(out.results, out.action) };
+  } catch (err) {
     if (err instanceof SimklQuotaError) throw new Error(quotaText(deps, err));
     throw err;
-  };
+  }
 }
 
 export function required<T>(value: T | undefined | null, field: string, action: string): T {
@@ -278,6 +309,12 @@ function summarize(out: ReadOutput): string {
   const lines: string[] = [out.heading ?? `simkl ${out.action}`];
   const r = out.results;
   if (Array.isArray(r)) lines.push(...listLines(r));
+  else if (isObj(r) && Array.isArray(r.lists)) {
+    for (const list of r.lists.slice(0, MAX_LINES)) if (isObj(list)) lines.push(`- ${clean(list.name)} · list ID ${clean(list.id, 20)}`);
+    if (!r.lists.length) lines.push('(no lists)');
+    if (r.lists.length > MAX_LINES) lines.push(`…and ${r.lists.length - MAX_LINES} more (see structured content)`);
+  } else if (isObj(r) && Array.isArray(r.items)) lines.push(...listLines(r.items, clean(r.name ?? '')));
+  else if (isObj(r) && r.error === 'premium_only') lines.push('Custom lists require Simkl PRO or VIP.');
   else if (isObj(r)) {
     const groups = Object.entries(r).filter(([, v]) => Array.isArray(v));
     if (groups.length && groups.length === Object.keys(r).length) {

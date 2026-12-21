@@ -23,6 +23,20 @@ function capture() {
 }
 
 describe('Simkl request spans', () => {
+  it('exports operational counts instead of private MCP inputs and results', async () => {
+    const { exporter, ended } = capture();
+    const instance = createObservability([exporter]).getDefaultInstance()!;
+    const root = instance.startSpan({ type: SpanType.MCP_SERVER_REQUEST, name: 'tools/call simkl_get_lists',
+      input: { arguments: { note: 'PRIVATE' } }, metadata: { note: 'PRIVATE' } });
+    const { fetch } = stubFetch(() => json(200, { movies: [] }));
+    const client = new SimklClient({ clientId: 'cid-1', db: memoryDb(), fetch });
+    await client.request('GET /sync/activities', { accessToken: SIMKL_TOKEN, simklUserId: 42, tracingContext: { currentSpan: root } });
+    root.end({ output: { structuredContent: { action: 'list', results: { items: ['PRIVATE'] } } } });
+    await instance.shutdown();
+    expect(JSON.stringify(ended)).not.toContain('PRIVATE');
+    expect(ended.find(s => s.name === 'tools/call simkl_get_lists')?.metadata).toMatchObject({ upstreamRequests: 1, resultCount: 1, action: 'list', responseBytes: expect.any(Number) });
+  });
+
   it('records a child span per upstream request with non-secret attributes only', async () => {
     const { exporter, ended } = capture();
     const obs = createObservability([exporter]);
@@ -94,7 +108,7 @@ describe('MCP request spans from the built server', () => {
 
     const db = createClient({ url: `file:${server.dbPath}` });
     let rows: Record<string, unknown>[] = [];
-    for (let i = 0; i < 60 && !rows.some(r => String(r.name).includes('simkl_get_profile')); i++) {
+    for (let i = 0; i < 60 && !rows.some(r => String(r.name).includes('simkl_get_profile') && r.endedAt); i++) {
       await new Promise(r => setTimeout(r, 250));
       try {
         rows = (await db.execute('SELECT * FROM mastra_ai_spans')).rows as unknown as Record<string, unknown>[];
@@ -105,8 +119,26 @@ describe('MCP request spans from the built server', () => {
     expect(span, `span names: ${rows.map(r => r.name).join(', ')}`).toBeDefined();
     expect(span!.spanType).toBe('mcp_server_request');
     expect(span!.serviceName).toBe('oshi');
+    const stored = JSON.stringify(rows, (_, v) => v instanceof ArrayBuffer ? Buffer.from(v).toString() : v);
+    expect(stored).not.toContain('structuredContent');
+    expect(span!.input).toBeNull();
+    expect(span!.output).toBeNull();
+    expect(Buffer.from(span!.metadata as ArrayBuffer).toString()).toContain('upstreamRequests');
     expect(span!.entityId).toBe('simkl');
-    expect(JSON.stringify(rows)).not.toContain(token);
-    expect(JSON.stringify(rows)).not.toMatch(/at-4242-|rt-4242/);
+    expect(stored).not.toContain(token);
+    expect(stored).not.toMatch(/at-4242-|rt-4242/);
   });
+});
+
+it('never exports arbitrary upstream error values or MCP error payloads', async () => {
+  const { exporter, ended } = capture();
+  const instance = createObservability([exporter]).getDefaultInstance()!;
+  const root = instance.startSpan({ type: SpanType.MCP_SERVER_REQUEST, name: 'tools/call simkl_get_lists' });
+  const { fetch } = stubFetch(() => json(400, { error: 'PRIVATE_SENTINEL' }));
+  const client = new SimklClient({ clientId: 'cid-1', db: memoryDb(), fetch });
+  await expect(client.request('GET /users/settings', { accessToken: SIMKL_TOKEN, tracingContext: { currentSpan: root } })).rejects.toThrow();
+  root.error({ error: new Error('PRIVATE_SENTINEL') });
+  await instance.shutdown();
+  expect(JSON.stringify(ended)).not.toContain('PRIVATE_SENTINEL');
+  expect(ended.find(s => s.name === 'tools/call simkl_get_lists')?.metadata).toMatchObject({ outcome: 'error' });
 });

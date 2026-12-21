@@ -1,3 +1,4 @@
+import { count } from '../server/metrics';
 import { SpanType, type TracingContext } from '@mastra/core/observability';
 import { CALENDAR_TTL_MS, CATALOG_TTL_MS, TtlCache } from './cache';
 import { getEndpoint, type Endpoint, type EndpointKey } from './endpoints';
@@ -240,9 +241,11 @@ export class SimklClient {
     if (cacheable) {
       const hit = this.cache.get(cacheKey);
       if (hit !== undefined) {
+        count(options.tracingContext?.currentSpan, 'cacheHits');
         trace.cached = true;
         return JSON.parse(hit) as T;
       }
+      count(options.tracingContext?.currentSpan, 'cacheMisses');
     }
 
     if (!exempt) await this.assertNotBlocked(options.simklUserId);
@@ -267,6 +270,7 @@ export class SimklClient {
           if (!exempt) await this.assertNotBlocked(options.simklUserId);
           // A slow lookup can eat the whole fetch budget; then nothing is sent, which is a definite no-send.
           if (signal.aborted) throw new SimklSchedulerBusyError();
+          count(options.tracingContext?.currentSpan, 'upstreamRequests');
           sent = true;
           const r = await this.fetchImpl(url, { ...init, signal });
           if (ep.redirect && r.status >= 300 && r.status < 400) return { res: r, text: '' };
@@ -329,7 +333,7 @@ export class SimklClient {
       }
 
       const code = errorCode(text);
-      trace.errorCode = code;
+      trace.errorCode = code && ['client_id_failed', 'rate_limit', 'app_limit_exceeded', 'user_limit_exceeded', 'max_items', 'premium_only'].includes(code) ? code : 'other';
       if (res.status === 429) {
         if (quota) throw new SimklQuotaError(quota.code, quota.resetAt);
         // Per-second burst (rate_limit): rejected before processing, so safe to retry for every class.

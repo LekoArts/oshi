@@ -67,7 +67,18 @@ export function createSimklServer(mode: Mode, deps: ServerDeps): MCPServer {
     }],
     description: `Simkl (${MODES[mode].label})`,
     tools: toolsFor(mode, deps),
-    toolResult: { modelOutput: true },
+    toolResult: {
+      modelOutput: true,
+      transform: ({ result }) => {
+        if (!result.structuredContent || result.isError) return;
+        const json = JSON.stringify(result.structuredContent);
+        const content = result.content.filter(part => {
+          if (part.type !== 'text' || !part.text.trimStart().startsWith('{')) return true;
+          try { return JSON.stringify(JSON.parse(part.text)) !== json; } catch { return true; }
+        });
+        if (content.length && content.length !== result.content.length) return { ...result, content };
+      },
+    },
     requestState: { key: deps.requestStateKey, ttlSeconds: REQUEST_STATE_TTL_SECONDS },
     appResources: appResources(),
     appsRequireClientSupport: true,

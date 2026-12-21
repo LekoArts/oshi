@@ -3,7 +3,7 @@ import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import { LIBRARY_TYPES, type LibraryType } from '../../simkl/library-sync';
 import type { Section } from '../../simkl/links';
-import { friendly, isObj, refreshInput, syncedAt, paginate, READ_ANNOTATIONS, readOutputSchema, required, toModelText, userCaller, withLinks, type ReadOutput, type ToolDeps } from '../shared';
+import { readResult, detailInput, isObj, refreshInput, syncedAt, paginate, READ_ANNOTATIONS, readOutputSchema, required, toModelText, userCaller, withLinks, type ReadOutput, type ToolDeps } from '../shared';
 
 const ALL_RATINGS = '1,2,3,4,5,6,7,8,9,10';
 const MEDIA = z.enum(['movies', 'tv', 'anime']);
@@ -29,6 +29,7 @@ const WATCHED_STATUS = {
 };
 
 const libraryInputFor = (writeConnection: boolean) => z.object({
+  detail: detailInput,
   action: z
     .enum(['items', 'activities', 'ratings', 'playback', 'watched_status', 'community_ratings'])
     .describe(
@@ -72,7 +73,7 @@ export function libraryTool(deps: ToolDeps, writeConnection = true) {
     toModelOutput: toModelText,
     execute: async (input, context): Promise<ReadOutput> => {
       const a = input.action;
-      try {
+      return readResult(deps, input.detail, async () => {
         const user = await userCaller(deps, context);
         const direct = (heading: string, results: { results: unknown; missing_links?: number }): ReadOutput => ({
           action: a,
@@ -135,9 +136,7 @@ export function libraryTool(deps: ToolDeps, writeConnection = true) {
             return direct(`Simkl ratings for your ${input.status ?? 'library'}`, withLinks(body ?? [], type === 'all' ? 'tv' : SECTION[LIB[type]]));
           }
         }
-      } catch (err) {
-        return friendly(deps)(err);
-      }
+      });
     },
   });
 }

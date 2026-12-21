@@ -94,6 +94,11 @@ const SCHEMA = [
   )`,
   "CREATE UNIQUE INDEX IF NOT EXISTS one_pending_per_grant ON write_approvals(grant_id) WHERE status='pending'",
   ...SCHEDULER_DDL,
+  `CREATE TABLE IF NOT EXISTS list_cache (
+    user_id INTEGER NOT NULL, list_id INTEGER NOT NULL, query TEXT NOT NULL, owner TEXT UNIQUE, revision TEXT UNIQUE,
+    expires INTEGER NOT NULL, body TEXT, PRIMARY KEY(user_id,list_id,query)
+  )`,
+  'CREATE INDEX IF NOT EXISTS list_expiry ON list_cache(expires)',
   `CREATE TABLE IF NOT EXISTS library_items (
     simkl_user_id INTEGER NOT NULL,
     type TEXT NOT NULL,

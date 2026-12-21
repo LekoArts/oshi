@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { fetchDvd, fetchTrending, type TrendingFile } from '../../simkl/cdn';
 import { simklUrl, type Section } from '../../simkl/links';
 import {
-  friendly,
+  readResult, detailInput,
   isObj,
   nextPageFromHeaders,
   paginate,
@@ -20,6 +20,7 @@ import {
 const TRENDING_HEADING = 'Trending on Simkl';
 
 const discoverInput = z.object({
+  detail: detailInput,
   action: z
     .enum(['trending', 'dvd', 'best', 'premieres', 'airing', 'genres', 'changes'])
     .describe(
@@ -74,7 +75,7 @@ export function discoverTool(deps: ToolDeps) {
       const limit = input.limit ?? 25;
       let headers: Headers | undefined;
       const onResponse = (h: Headers) => (headers = h);
-      try {
+      return readResult(deps, input.detail, async () => {
         const { call } = await userCaller(deps, context);
         switch (a) {
           case 'trending': {
@@ -150,9 +151,7 @@ export function discoverTool(deps: ToolDeps) {
             return { action: a, heading: `Simkl catalog changes${input.date_from ? ` since ${input.date_from}` : ''}`, results };
           }
         }
-      } catch (err) {
-        return friendly(deps)(err);
-      }
+      });
     },
   });
 }

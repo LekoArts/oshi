@@ -98,12 +98,12 @@ export async function setup(opts: { instances?: number } = {}) {
     const db = openDb(url);
     dbs.push(db);
     if (i === 0) await migrate(db);
-    const { client, sessions } = simklDeps(db, stub.fetch);
+    const { client, sessions, lists } = simklDeps(db, stub.fetch);
     const deps: EventDeps = {
       client,
       sessions,
       // Shares the test clock, so freshness windows follow simulated time (a wait advances it).
-      library: new LibrarySync({ db, now: () => clock.t, sleep: async ms => void (clock.t += ms) }),
+      lists, library: new LibrarySync({ db, now: () => clock.t, sleep: async ms => void (clock.t += ms) }),
       log: new EventLog({ db, now: () => clock.t }),
       now: () => clock.t,
       onError: (_w, err) => errors.push(err),

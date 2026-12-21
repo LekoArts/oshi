@@ -4,9 +4,10 @@ import { z } from 'zod';
 import { fetchCalendar } from '../../simkl/cdn';
 import type { LibraryType, SyncResult } from '../../simkl/library-sync';
 import { simklUrl, toSimklId, type Section } from '../../simkl/links';
-import { friendly, isObj, paginate, principalOf, READ_ANNOTATIONS, readOutputSchema, refreshInput, syncedAt, toModelText, userCaller, withLinks, type Json, type ReadOutput, type ToolDeps } from '../shared';
+import { readResult, detailInput, isObj, paginate, principalOf, READ_ANNOTATIONS, readOutputSchema, refreshInput, syncedAt, toModelText, userCaller, withLinks, type Json, type ReadOutput, type ToolDeps } from '../shared';
 
 const calendarInput = z.object({
+  detail: detailInput,
   type: z.enum(['tv', 'anime', 'movies']).describe('tv/anime: episode air dates. movies: movie release dates.'),
   version: z.enum(['v2', 'v1']).optional().describe('v2 (default): compact calendar with show metadata. v1: legacy flat list.'),
   year: z.number().int().min(2024).optional().describe('With month: a whole calendar month instead of the rolling window.'),
@@ -68,7 +69,7 @@ export function calendarTool(deps: ToolDeps) {
     mcp: { annotations: { ...READ_ANNOTATIONS, title: 'Simkl calendar' }, _meta: { ui: { resourceUri: CALENDAR_URI } } },
     toModelOutput: toModelText,
     execute: async (input, context): Promise<ReadOutput> => {
-      try {
+      return readResult(deps, input.detail, async () => {
         if ((input.year === undefined) !== (input.month === undefined)) throw new Error('Give both "year" and "month", or neither.');
         const body = await fetchCalendar(deps.client, { type: FILE[input.type], version: input.version ?? 'v2', year: input.year, month: input.month });
         let entries = flatten(body);
@@ -105,9 +106,7 @@ export function calendarTool(deps: ToolDeps) {
           next_page: p.next_page,
           ...(synced ? { stale: synced.stale, ...syncedAt(synced.syncedAt) } : {}),
         };
-      } catch (err) {
-        return friendly(deps)(err);
-      }
+      });
     },
   });
 }

@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
-import { CALENDAR_URI, ITEM_CARD_URI, LIBRARY_BOARD_URI } from '../../src/apps/resources';
+import { CUSTOM_LIST_URI, CALENDAR_URI, ITEM_CARD_URI, LIBRARY_BOARD_URI } from '../../src/apps/resources';
 import { closeAll, connect, replay, setup, type Sent } from '../tools/write/harness';
 
 const CAPS = 'io.modelcontextprotocol/clientCapabilities';
 const UI = 'io.modelcontextprotocol/ui';
-const URIS = [ITEM_CARD_URI, LIBRARY_BOARD_URI, CALENDAR_URI];
-const LINKS: Record<string, string> = { simkl_get_item: ITEM_CARD_URI, simkl_get_library: LIBRARY_BOARD_URI, simkl_calendar: CALENDAR_URI };
+const URIS = [CUSTOM_LIST_URI, ITEM_CARD_URI, LIBRARY_BOARD_URI, CALENDAR_URI];
+const LINKS: Record<string, string> = { simkl_get_lists: CUSTOM_LIST_URI, simkl_get_item: ITEM_CARD_URI, simkl_get_library: LIBRARY_BOARD_URI, simkl_calendar: CALENDAR_URI };
 const FILES = ['item-card.html', 'library-board.html', 'calendar.html'];
 
 afterEach(closeAll);
@@ -48,7 +48,7 @@ it('announces the configured HTTPS icon in modern discovery', async () => {
 
 describe('MCP Apps', () => {
   for (const serverId of ['simkl', 'simkl-write', 'simkl-write-unconfirmed']) {
-    it(`${serverId}: resources/list has the 3 ui:// apps with the MCP App MIME type and image CSP`, async () => {
+    it(`${serverId}: resources/list has the 4 ui:// apps with the MCP App MIME type and image CSP`, async () => {
       const base = await envelope(serverId);
       const r = await rpc(base, 'resources/list');
       const apps = (r.result?.resources ?? []).filter((x: Msg) => String(x.uri).startsWith('ui://'));
@@ -100,4 +100,15 @@ describe('MCP Apps', () => {
       expect(html).toContain("'Powered by Simkl'");
     });
   }
+});
+
+it('keeps readable list names and IDs without a second JSON dump in MCP text', async () => {
+  const h = await setup();
+  const c = await connect(h.instances[0]!, 'simkl');
+  await c.call('simkl_get_lists', { action: 'user_lists' });
+  const sent = c.sent.find(s => s.body.includes('"tools/call"'))!;
+  const result = (await replay(sent)).result!;
+  expect(result.structuredContent?.results).toMatchObject({ lists: [{ id: 5, name: 'Mine' }] });
+  expect(result.content?.map(c => c.text).join(' ')).toContain('Mine · list ID 5');
+  expect(result.content?.map(c => c.text).join(' ')).not.toContain('"lists"');
 });

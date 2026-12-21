@@ -1,3 +1,4 @@
+import { operationalSpans } from './metrics';
 import type { ObservabilityExporter } from '@mastra/core/observability';
 import { MastraPlatformExporter, MastraStorageExporter, Observability } from '@mastra/observability';
 
@@ -22,7 +23,7 @@ export function createObservability(
   exporters: ObservabilityExporter[] = [new MastraPlatformExporter(), new MastraStorageExporter()],
 ) {
   return new Observability({
-    configs: { default: { serviceName: 'oshi', exporters } },
+    configs: { default: { serviceName: 'oshi', exporters, spanOutputProcessors: [operationalSpans] } },
     sensitiveDataFilter: { sensitiveFields: SENSITIVE_FIELDS },
   });
 }

@@ -35,7 +35,7 @@ function manageListsPlan(input: ManageListsInput): WritePlan {
         call: { key: 'POST /lists', body: fields },
         summary: 'Create a new Simkl list',
         items: [],
-        target: `List name: ${name}${input.privacy ? ` (${input.privacy})` : ''}`,
+        target: Object.entries(fields).map(([k, v]) => `${k}: ${v}`).join(', '),
         consequences: ['Each confirmation creates one list; asking again would create another.'],
       };
     }
@@ -45,9 +45,9 @@ function manageListsPlan(input: ManageListsInput): WritePlan {
       if (!Object.keys(fields).length) throw new Error('Give at least one of name, media_type, privacy or note to update.');
       return {
         call: { key: 'POST /lists/{id}', params: { id }, body: fields },
-        summary: 'Change a Simkl list',
+        summary: 'Change {list}',
         items: [],
-        target: `List ${id}: set ${Object.entries(fields)
+        target: `Set ${Object.entries(fields)
           .map(([k, v]) => `${k} = "${v}"`)
           .join(', ')}`,
         consequences: ['The current values are overwritten.'],
@@ -57,9 +57,8 @@ function manageListsPlan(input: ManageListsInput): WritePlan {
       const id = required(input.list_id, 'list_id', input.action);
       return {
         call: { key: 'DELETE /lists/{id}', params: { id } },
-        summary: 'Delete a Simkl list',
+        summary: 'Delete {list}',
         items: [],
-        target: `List ${id}`,
         consequences: ['The list and its entries are deleted for everyone who follows it.', 'This cannot be undone.'],
       };
     }
@@ -71,10 +70,9 @@ function manageListsPlan(input: ManageListsInput): WritePlan {
       const add = input.action === 'add_items';
       return {
         call: { key: add ? 'POST /lists/{id}/items' : 'POST /lists/{id}/items/remove', params: { id }, body: syncBody(items, fields), batched: true },
-        summary: add ? 'Add these titles to a Simkl list' : 'Remove these titles from a Simkl list',
+        summary: add ? 'Add {titles} to {list}' : 'Remove {titles} from {list}',
         items,
-        target: `List ${id}`,
-        consequences: [add ? 'Titles already on the list stay where they are.' : 'Their position and notes on the list are lost.'],
+        consequences: [add ? (items.length === 1 ? 'If it’s already on the list, nothing will change.' : 'Existing titles keep their position.') : 'Their position and notes on the list are lost.'],
       };
     }
     case 'add_favorites':
@@ -84,7 +82,7 @@ function manageListsPlan(input: ManageListsInput): WritePlan {
       const add = input.action === 'add_favorites';
       return {
         call: { key: add ? 'POST /lists/favorites' : 'POST /lists/favorites/remove', body: syncBody(items, fields), batched: true },
-        summary: add ? 'Add these titles to your Simkl favorites' : 'Remove these titles from your Simkl favorites',
+        summary: add ? 'Add {titles} to your Simkl favorites' : 'Remove {titles} from your Simkl favorites',
         items,
         consequences: [add ? 'Your favorites are visible on your Simkl profile.' : 'Their position in your favorites is lost.'],
       };
@@ -98,6 +96,7 @@ export function manageListsTool(deps: ToolDeps, opts: WriteOptions) {
     title: 'Manage Simkl lists',
     description:
       'Create, change and delete the signed-in user\'s Simkl custom lists and favorites. ' +
+      'Use Simkl’s returned counts. Do not fetch again to verify success unless the user asks or the outcome is uncertain. ' +
       (opts.approvals ? 'The user confirms each change in a form before anything is sent to Simkl.' : 'Changes are applied immediately.'),
     inputSchema: manageListsInput,
     outputSchema: writeOutputSchema,

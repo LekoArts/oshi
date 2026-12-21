@@ -2,9 +2,10 @@ import { ITEM_CARD_URI } from '../../apps/resources';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import type { Section } from '../../simkl/links';
-import { friendly, isObj, userCaller, READ_ANNOTATIONS, readOutputSchema, toModelText, withLinks, type ReadOutput, type ToolDeps } from '../shared';
+import { readResult, detailInput, isObj, userCaller, READ_ANNOTATIONS, readOutputSchema, toModelText, withLinks, type ReadOutput, type ToolDeps } from '../shared';
 
 const getItemInput = z.object({
+  detail: detailInput,
   type: z.enum(['movie', 'tv', 'anime']).describe('Media type of the item.'),
   id: z.number().int().positive().describe('The numeric Simkl ID (from search results or simkl_url).'),
   include_episodes: z.boolean().optional().describe('tv/anime: also return the episode list.'),
@@ -24,7 +25,7 @@ export function getItemTool(deps: ToolDeps) {
     mcp: { annotations: { ...READ_ANNOTATIONS, title: 'Get Simkl item' }, _meta: { ui: { resourceUri: ITEM_CARD_URI } } },
     toModelOutput: toModelText,
     execute: async (input, context): Promise<ReadOutput> => {
-      try {
+      return readResult(deps, input.detail, async () => {
         const { call } = await userCaller(deps, context);
         const params = { id: input.id, extended: 'full' };
         const item =
@@ -44,9 +45,7 @@ export function getItemTool(deps: ToolDeps) {
           value = { ...item, episodes: Array.isArray(episodes) ? episodes : [] };
         }
         return { action: 'get', heading: `Simkl ${input.type} ${input.id}`, ...withLinks(value, SECTION[input.type]) };
-      } catch (err) {
-        return friendly(deps)(err);
-      }
+      });
     },
   });
 }

@@ -65,8 +65,8 @@ export async function setup(opts: { instances?: number; now?: () => number } = {
     const db = openDb(url);
     dbs.push(db);
     if (i === 0) await migrate(db);
-    const { client, sessions } = simklDeps(db, stub.fetch);
-    const deps: ToolDeps = { client, sessions, library: new LibrarySync({ db }), now: opts.now };
+    const { client, sessions, lists } = simklDeps(db, stub.fetch);
+    const deps: ToolDeps = { client, sessions, lists, library: new LibrarySync({ db }), now: opts.now };
     const approvals = new Approvals({ db, now: opts.now });
     const mcp = Object.fromEntries(
       (Object.keys(MODES) as Mode[]).map(mode => [

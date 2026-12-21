@@ -285,3 +285,28 @@ describe('read tools', () => {
   });
 });
 
+
+it('coalesces equivalent list pages, separating users, pages and forced refreshes', async () => {
+  const h = await setup();
+  const read = (params = {}) => exec(h, 'simkl_get_lists', { action: 'user_lists', ...params });
+  await Promise.all([read(), read({ limit: 50, page: 1, sort: 'updated', followed: false })]);
+  await read();
+  expect(h.ops()).toHaveLength(1);
+  await read({ refresh: true });
+  await read({ page: 2 });
+  await read({ user_id: 9999 });
+  expect(h.ops()).toHaveLength(4);
+});
+
+it('serves compact and full list results from the same unmodified cache entry', async () => {
+  const h = await setup();
+  const item = { title: 'Silo', type: 'tv', ids: { simkl_id: 1648964, imdb: 'tt14688458' }, overview: 'x'.repeat(800), note: { private: 'private' } };
+  h.route({ 'GET /lists/{id}': () => json(200, { id: 5, items: [item] }) });
+  const input = { action: 'list', list_id: 5 };
+  const compact = await exec(h, 'simkl_get_lists', input);
+  const full = await exec(h, 'simkl_get_lists', { ...input, detail: 'full' });
+  expect(h.ops()).toHaveLength(1);
+  expect(JSON.stringify(compact)).not.toContain('private');
+  expect(JSON.stringify(compact).length).toBeLessThan(JSON.stringify(full).length / 2);
+  expect(full.results).toMatchObject({ items: [item] });
+});

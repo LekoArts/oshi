@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https://wsrv.nl https://simkl.in">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Simkl library</title>
+<title>Simkl library and lists</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -19,6 +19,10 @@
   a { color: inherit; text-decoration: none; }
   a:focus-visible { outline: 2px solid var(--color-ring-primary, Highlight); outline-offset: 1px; }
   h1 { margin: 0; padding: 16px 16px 4px; font-size: 1rem; font-weight: 650; letter-spacing: -.01em; overflow-wrap: anywhere; text-wrap: balance; }
+  .custom { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 4px; padding: 8px 10px; list-style: none; margin: 0; }
+  .custom li { min-width: 0; }
+  .custom a { display: block; border-radius: 6px; }
+  .custom .s { overflow-wrap: anywhere; }
   .board { columns: 200px; column-gap: 12px; padding: 12px 16px 16px; }
   .col { break-inside: avoid; margin-bottom: 12px; padding: 4px; border-radius: 10px; background: var(--surface); }
   .col h2 { display: flex; align-items: baseline; gap: 6px; margin: 0; padding: 8px 8px 6px; font-size: .8125rem; font-weight: 600; }
@@ -86,7 +90,7 @@
   const count = v => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null;
 
   function entry(e) {
-    const m = (e && (e.movie || e.show || e.anime)) || e || {};
+    const m = (e && (e.movie || e.show || (typeof e.anime === 'object' && e.anime))) || e || {};
     const row = el('div', 'row');
     const src = posterSrc(m.poster);
     if (src) { const img = el('img', 'thumb'); img.src = src; img.alt = ''; img.width = 36; img.height = 53; img.loading = 'lazy'; row.append(img); }
@@ -103,8 +107,42 @@
     return link(m.simkl_url, row);
   }
 
+  function renderLists(root, data) {
+    const directory = data.action === 'user_lists';
+    const body = data.results || {};
+    const rows = Array.isArray(body) ? body : directory ? body.lists : body.items;
+    const heading = directory ? 'Simkl lists' : str(body.name) || 'Simkl list';
+    const out = [el('h1', null, heading)];
+    if (body.error === 'premium_only') out.push(el('p', 'empty', 'Custom lists require Simkl PRO or VIP.'));
+    else if (!Array.isArray(rows)) out.push(el('p', 'empty', 'No list data available.'));
+    else if (!rows.length) out.push(el('p', 'empty', directory ? 'No lists found.' : 'This list is empty.'));
+    else {
+      const grid = el('ul', 'custom');
+      for (const item of rows) {
+        if (!item) continue;
+        const li = el('li');
+        if (directory) {
+          const row = el('div', 'row'), text = el('div', 'text');
+          const n = count(item.counts && item.counts.items);
+          const facts = [n == null ? '' : n + (n === 1 ? ' title' : ' titles'), str(item.privacy), str(item.media_type)].filter(Boolean);
+          text.append(el('div', 't', str(item.name) || 'Untitled list'), el('div', 's', facts.join(' · ')));
+          row.append(text); li.append(row);
+        } else {
+          const type = item.movie || item.type === 'movie' ? 'movies' : item.type === 'anime' ? 'anime' : 'shows';
+          li.append(entry({ ...item, library_type: type }));
+        }
+        grid.append(li);
+      }
+      out.push(grid);
+    }
+    if (data.next_page) out.push(el('p', 'note', 'More on page ' + str(data.next_page) + '.'));
+    root.replaceChildren(...out, poweredBy());
+    reportSize();
+  }
+
   function render(data) {
     const root = document.getElementById('root');
+    if (data && (data.action === 'list' || data.action === 'user_lists')) return renderLists(root, data);
     const items = data && Array.isArray(data.results) ? data.results : null;
     if (!items) { root.replaceChildren(el('p', 'empty', 'No library to show.')); return; }
     const out = [el('h1', null, str(data.heading, 200) || 'Your Simkl library')];

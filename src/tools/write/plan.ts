@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { EndpointKey } from '../../simkl/endpoints';
-import { chunkSyncBody } from '../../simkl/client';
+import { chunkSyncBody, type RequestOptions } from '../../simkl/client';
 import { SimklQuotaError, SimklUncertainOutcomeError } from '../../simkl/errors';
 import { simklId } from '../../simkl/links';
 import { clean, isObj, required, type Json, type ToolDeps } from '../shared';
@@ -111,32 +111,40 @@ const PREVIEW_ITEMS = 10;
  * The confirmation form text. Titles come from Simkl's cached catalog (no user token, no quota), else are marked unverified;
  * every Simkl string is stripped of control characters and capped.
  */
-export async function previewMessage(deps: ToolDeps, plan: WritePlan): Promise<string> {
-  const lines = [`${plan.summary}?`];
-  if (plan.target) lines.push(clean(plan.target, 200));
-  if (plan.items.length) {
-    lines.push(`${plan.items.length} title${plan.items.length === 1 ? '' : 's'}:`);
-    const shown = plan.items.slice(0, PREVIEW_ITEMS);
-    const labels = await Promise.all(shown.map(item => itemLabel(deps, item)));
-    for (const label of labels) lines.push(`- ${label}`);
-    if (plan.items.length > PREVIEW_ITEMS) lines.push(`… and ${plan.items.length - PREVIEW_ITEMS} more`);
+export async function previewMessage(deps: ToolDeps, plan: WritePlan, user: number, tracingContext?: RequestOptions['tracingContext']) {
+  const id = Number(plan.call.params?.id);
+  const list = id && plan.call.key.includes('/lists/') ? await deps.lists.identity(user, id) : undefined;
+  const destination = list ? `“${clean(list.name)}”` : `list ${id}`;
+  const labels = await Promise.all(plan.items.slice(0, PREVIEW_ITEMS).map(item => itemLabel(deps, item, tracingContext)));
+  const n = plan.items.length;
+  const kind = n && plan.items.every(i => i.type === plan.items[0].type) ? TYPE_LABEL[plan.items[0].type] : 'title';
+  const subject = n === 1 ? labels[0].label : `${n} ${kind}${kind === 'anime' ? '' : 's'}`;
+  const question = plan.summary.replace(/\{titles\}|\{list\}/g, token => token === '{titles}' ? subject : destination);
+  const lines = [`${question}?`];
+  if (plan.target) lines.push(clean(plan.target, 2600));
+  if (n > 1) {
+    for (const item of labels) {
+      const ambiguous = labels.some(other => other !== item && other.name === item.name);
+      lines.push(`• ${item.label}${ambiguous && item.verified ? ` [${item.ids}]` : ''}`);
+    }
+    if (n > PREVIEW_ITEMS) lines.push(`… and ${n - PREVIEW_ITEMS} more`);
   }
   lines.push(...plan.consequences);
-  return lines.join('\n');
+  return { message: lines.join('\n'), revision: list?.revision, subject: id && n === 1 && labels[0].verified ? labels[0].name : undefined, destination: id ? destination : undefined };
 }
 
 const TYPE_LABEL: Record<Item['type'], string> = { movie: 'movie', show: 'TV show', anime: 'anime' };
 
-async function itemLabel(deps: ToolDeps, item: Item): Promise<string> {
+async function itemLabel(deps: ToolDeps, item: Item, tracingContext?: RequestOptions['tracingContext']) {
   // The caller's title is shown only as unverified: a confirmation must name what the IDs actually point to.
   let title: string | undefined;
   let year: number | undefined;
   const id = simklId(item.ids);
   if (id !== undefined) {
     try {
-      const detail = await deps.client.request<Json>(DETAIL_KEY[item.type], { params: { id } });
-      if (isObj(detail)) {
-        title = detail.title === undefined ? undefined : String(detail.title);
+      const detail = await deps.client.request<Json>(DETAIL_KEY[item.type], { tracingContext, params: { id } });
+      if (isObj(detail) && isObj(detail.ids) && simklId(detail.ids) === id) {
+        title = typeof detail.title === 'string' ? detail.title.trim() : undefined;
         year = typeof detail.year === 'number' ? detail.year : undefined;
       }
     } catch {
@@ -148,15 +156,15 @@ async function itemLabel(deps: ToolDeps, item: Item): Promise<string> {
     .map(([k, v]) => `${clean(k, 30)} ${clean(String(v), 100)}`)
     .join(', ');
   const name = title
-    ? `${clean(title)}${year ? ` (${year})` : ''} [${idText}]`
-    : `${item.title ? `"${clean(item.title)}" as named by the assistant, not verified` : 'title not verified'} [${idText}]`;
-  const extras = [TYPE_LABEL[item.type]];
+    ? `${clean(title)}${year ? ` (${year})` : ''}`
+    : `${!id && item.title ? `"${clean(item.title)}" as named by the assistant, not verified` : 'title not verified'} [${idText}]`;
+  const extras: string[] = [];
   if (item.rating !== undefined) extras.push(`rating ${item.rating}/10`);
   if (item.watched_at !== undefined) extras.push(`watched ${dateText(item.watched_at)}`);
   if (item.added_at !== undefined) extras.push(`added ${dateText(item.added_at)}`);
   if (item.memo !== undefined) extras.push(item.memo === '' ? 'memo cleared' : `memo "${clean(item.memo, 140)}"${item.memo_private ? ' (private)' : ''}`);
   if (item.seasons?.length) extras.push(seasonsText(item.seasons));
-  return `${name} — ${extras.join(', ')}`;
+  return { name, ids: idText, verified: !!title, label: extras.length ? `${name} — ${extras.join(', ')}` : name };
 }
 
 const SEASONS_BUDGET = 300;
@@ -221,6 +229,22 @@ function countNotFound(result: unknown): number {
   return isObj(nf) ? countItems(nf) : 0;
 }
 
+export function mutationCounts(chunks: ChunkOutcome[]) {
+  const totals: Record<string, number> = {};
+  function amount(v: unknown): number {
+    if (Array.isArray(v)) return v.length;
+    if (isObj(v)) return Object.values(v).reduce<number>((sum, value) => sum + amount(value), 0);
+    return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : 0;
+  }
+  for (const c of chunks) {
+    if (!c.ok || !isObj(c.result)) continue;
+    for (const key of ['added', 'updated', 'existing', 'deleted', 'removed', 'wrong_type', 'not_found']) {
+      if (key in c.result) totals[key] = (totals[key] ?? 0) + amount(c.result[key]);
+    }
+  }
+  return totals;
+}
+
 const UNCERTAIN = 'Outcome uncertain: Simkl may or may not have applied this. Check with simkl_get_library before retrying.';
 
 /**
@@ -245,11 +269,12 @@ export async function perform(
     }
     try {
       const result = await call(c.key, { params: c.params, body });
+      if (isObj(result) && result.error) throw new Error(result.error === 'premium_only' ? 'Custom lists require Simkl PRO or VIP.' : 'Simkl rejected this request.');
       // `ok` means Simkl accepted the request; how many titles it could not match is reported separately in not_found.
       outcomes.push({ chunk, items, ok: true, result, not_found: countNotFound(result) });
     } catch (err) {
       if (err instanceof SimklQuotaError) quota = quotaText(err);
-      const error = err instanceof SimklUncertainOutcomeError ? UNCERTAIN : (quota ?? errorText(err));
+      const error = err instanceof SimklUncertainOutcomeError ? UNCERTAIN.replace('simkl_get_library', c.key.includes('/lists') ? 'simkl_get_lists (refresh: true)' : 'simkl_get_library (refresh: true)') : (quota ?? errorText(err));
       outcomes.push({ chunk, items, ok: false, error });
     }
   }
@@ -263,6 +288,9 @@ export const writeOutputSchema = z.object({
   status: z.enum(['applied', 'partial', 'cancelled']),
   confirmation: z.enum(['server', 'none']),
   message: z.string(),
+  verification_required: z.boolean().optional(),
+  added: z.number().optional(), updated: z.number().optional(), existing: z.number().optional(),
+  deleted: z.number().optional(), removed: z.number().optional(), wrong_type: z.number().optional(), not_found: z.number().optional(),
   chunks: z
     .array(
       z.object({
@@ -283,6 +311,8 @@ export const writeModelText = (out: unknown) => {
   const lines = [o.message];
   for (const c of o.chunks ?? []) {
     if (!c.ok) lines.push(`Request ${c.chunk + 1} (${c.items} items) failed: ${c.error}`);
+    else if (c.not_found && isObj(c.result) && isObj(c.result.not_found) && c.result.not_found.episodes)
+      lines.push(`Request ${c.chunk + 1}: ${c.not_found} unmatched entries (see not_found in the result).`);
     else if (c.not_found) lines.push(`Request ${c.chunk + 1}: Simkl did not find ${c.not_found} of ${c.items} titles (see not_found in the result).`);
   }
   return { type: 'text', value: lines.join('\n') };

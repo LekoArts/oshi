@@ -1,3 +1,4 @@
+import { ListCache } from '../../src/simkl/list-cache';
 import type { Client } from '@libsql/client';
 import { encrypt } from '../../src/auth/crypto';
 import { SimklSessions } from '../../src/auth/simkl-session';
@@ -10,6 +11,7 @@ export const API = 'https://api.simkl.test';
 /** A Simkl client and session store over `db`, with deterministic jitter, talking to the stubbed API. */
 export function simklDeps(db: Client, fetch: typeof globalThis.fetch) {
   return {
+    lists: new ListCache(db),
     client: new SimklClient({ clientId: 'cid', db, fetch, apiBaseUrl: API, scheduler: new RateScheduler(db, { random: () => 0 }), random: () => 0 }),
     sessions: new SimklSessions({ db, key: KEY, simkl: { clientId: 'cid', clientSecret: 's', apiBaseUrl: API, fetch } }),
   };

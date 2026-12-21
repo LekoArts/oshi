@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 
 export const ITEM_CARD_URI = 'ui://simkl/item-card';
 export const LIBRARY_BOARD_URI = 'ui://simkl/library-board';
+export const CUSTOM_LIST_URI = 'ui://simkl/custom-list';
 export const CALENDAR_URI = 'ui://simkl/calendar';
 
 /** Image hosts the apps load posters from (Simkl's recommended wsrv.nl proxy and simkl.in itself). */
@@ -25,6 +26,7 @@ export function appResources() {
   return {
     [ITEM_CARD_URI]: { name: 'Simkl item card', description: 'A movie, show or anime with its poster and Simkl link.', htmlPath: publicPath('apps/item-card.html'), meta },
     [LIBRARY_BOARD_URI]: { name: 'Simkl library board', description: "The user's Simkl library grouped by list.", htmlPath: publicPath('apps/library-board.html'), meta },
+    [CUSTOM_LIST_URI]: { name: 'Simkl custom lists', description: 'Browse list names, counts and titles in list order.', htmlPath: publicPath('apps/library-board.html'), meta },
     [CALENDAR_URI]: { name: 'Simkl calendar', description: 'Upcoming episodes and releases by day.', htmlPath: publicPath('apps/calendar.html'), meta },
   };
 }

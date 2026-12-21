@@ -121,8 +121,8 @@ export async function setup() {
     const op = operationOf(c);
     return (routes[op] ?? (call => defaultResponse(op, call)))(c);
   });
-  const { client, sessions } = simklDeps(db, stub.fetch);
-  const deps: ToolDeps = { client, sessions, library: new LibrarySync({ db }) };
+  const { client, sessions, lists } = simklDeps(db, stub.fetch);
+  const deps: ToolDeps = { client, sessions, lists, library: new LibrarySync({ db }) };
   const tools = readTools(deps);
   return {
     /** Makes g1's Simkl token write-capable (media:write), as on the write URLs. */

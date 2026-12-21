@@ -1,3 +1,4 @@
+import { ListCache } from '../simkl/list-cache';
 import { Mastra } from '@mastra/core/mastra';
 import { LibSQLStore } from '@mastra/libsql';
 import { parseEncryptionKey, requireStrongKey } from '../auth/crypto';
@@ -52,7 +53,7 @@ const mcpRateLimit = {
   limiter: new WindowLimiter(parseRateLimitPerMin(process.env.MCP_RATE_LIMIT_PER_MIN)),
   grantFor: async (token: string, resource: string) => (await oauth.authenticate(token, resource))?.grantId ?? null,
 };
-const serverDeps = { publicBaseUrl, sessions, client: simklClient, library, log, onError, approvals, requestStateKey, unconfirmedUrl };
+const serverDeps = { publicBaseUrl, sessions, client: simklClient, library, lists: new ListCache(db), log, onError, approvals, requestStateKey, unconfirmedUrl };
 
 const mcpServers = Object.fromEntries(enabledModes.map(mode => [MODES[mode].serverId, createSimklServer(mode, serverDeps)]));
 

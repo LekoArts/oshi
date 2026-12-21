@@ -1,10 +1,13 @@
+import { CUSTOM_LIST_URI } from '../../apps/resources';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import type { RedirectResult } from '../../simkl/client';
 import { SIMKL_WEB_BASE } from '../../simkl/client';
-import { friendly, nextPageFromBody, READ_ANNOTATIONS, readOutputSchema, required, toModelText, userCaller, withLinks, type ReadOutput, type ToolDeps } from '../shared';
+import { syncedAt, readResult, detailInput, nextPageFromBody, READ_ANNOTATIONS, readOutputSchema, required, toModelText, userCaller, withLinks, type ReadOutput, type ToolDeps } from '../shared';
 
 const listsInput = z.object({
+  detail: detailInput,
+  refresh: z.boolean().optional().describe('Refresh this page now instead of using the 15-minute list cache.'),
   action: z.enum(['user_lists', 'list']).describe("user_lists: a user's custom lists (default: the signed-in user's). list: the items of one list."),
   user_id: z.number().int().positive().optional().describe("user_lists: whose lists (numeric Simkl user ID; default: the signed-in user)."),
   list_id: z.number().int().positive().optional().describe('list: the numeric list ID (from user_lists).'),
@@ -23,30 +26,32 @@ export function listsTool(deps: ToolDeps) {
     description: "Read Simkl custom lists: a user's lists, or the items in one list (each with its simkl_url).",
     inputSchema: listsInput,
     outputSchema: readOutputSchema,
-    mcp: { annotations: { ...READ_ANNOTATIONS, title: 'Get Simkl lists' } },
+    mcp: { annotations: { ...READ_ANNOTATIONS, title: 'Get Simkl lists' }, _meta: { ui: { resourceUri: CUSTOM_LIST_URI } } },
     toModelOutput: toModelText,
     execute: async (input, context): Promise<ReadOutput> => {
-      try {
+      return readResult(deps, input.detail, async () => {
         const user = await userCaller(deps, context);
-        const paging = { page: input.page, limit: input.limit, sort: input.sort, direction: input.direction };
-        if (input.action === 'user_lists') {
-          const userId = input.user_id ?? user.simklUserId;
-          const body = await user.call('GET /lists/user/{userId}', {
-            params: { ...paging, userId, followed: input.followed ? 'true' : undefined, collaborants: input.collaborants ? 'true' : undefined },
-          });
-          return { action: input.action, heading: `Simkl lists of user ${userId}`, ...withLinks(body ?? [], 'tv'), next_page: nextPageFromBody(body) };
-        }
-        const id = required(input.list_id, 'list_id', input.action);
-        const body = await user.call('GET /lists/{id}', { params: { ...paging, id, extended: 'full' } });
-        return { action: input.action, heading: `Simkl list ${id}`, ...withLinks(body ?? {}, 'tv'), next_page: nextPageFromBody(body) };
-      } catch (err) {
-        return friendly(deps)(err);
-      }
+        const directory = input.action === 'user_lists';
+        const id = directory ? 0 : required(input.list_id, 'list_id', input.action);
+        const userId = input.user_id ?? user.simklUserId;
+        const paging = { page: input.page ?? 1, limit: input.limit ?? 50, sort: input.sort ?? (directory ? 'updated' : undefined), direction: input.direction };
+        const params = directory
+          ? { ...paging, userId, followed: input.followed ? 'true' : undefined, collaborants: input.collaborants ? 'true' : undefined }
+          : { ...paging, id, extended: 'full' };
+        const endpoint = directory ? 'GET /lists/user/{userId}' : 'GET /lists/{id}';
+        const { body, syncedAt: time } = await deps.lists.read(user.simklUserId, id, JSON.stringify(params), !!input.refresh,
+          () => user.call(endpoint, { params }), context?.tracingContext?.currentSpan);
+        return {
+          action: input.action, heading: directory ? `Simkl lists of user ${userId}` : `Simkl list ${id}`,
+          ...withLinks(body ?? (directory ? [] : {}), 'tv'), next_page: nextPageFromBody(body), ...syncedAt(time),
+        };
+      });
     },
   });
 }
 
 const profileInput = z.object({
+  detail: detailInput,
   action: z
     .enum(['settings', 'stats', 'recent_cover'])
     .describe("settings: the signed-in user's account and profile. stats: watch statistics. recent_cover: image of the title the user watched most recently."),
@@ -64,7 +69,7 @@ export function profileTool(deps: ToolDeps) {
     mcp: { annotations: { ...READ_ANNOTATIONS, title: 'Get Simkl profile' } },
     toModelOutput: toModelText,
     execute: async (input, context): Promise<ReadOutput> => {
-      try {
+      return readResult(deps, input.detail, async () => {
         const user = await userCaller(deps, context);
         const userId = input.user_id ?? user.simklUserId;
         if (input.action === 'settings') {
@@ -84,9 +89,7 @@ export function profileTool(deps: ToolDeps) {
           heading: url ? `Recently watched cover of user ${userId}: ${url}` : `User ${userId} has no recent cover`,
           results: url ? { image_url: url, profile_url: `${SIMKL_WEB_BASE}/${userId}/` } : null,
         };
-      } catch (err) {
-        return friendly(deps)(err);
-      }
+      });
     },
   });
 }

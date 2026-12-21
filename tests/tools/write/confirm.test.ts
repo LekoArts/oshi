@@ -39,8 +39,8 @@ describe('confirmed-write server: round 1', () => {
     expect(opsAtForm).toEqual(['GET /movies/{id}']); // cached title lookup only
     expect(h.writes()).toEqual(['POST /sync/add-to-list']);
     const [message] = c.messages;
-    expect(message).toMatch(/Add to your Simkl library as Plan to Watch\?/);
-    expect(message).toMatch(/1 title:/);
+    expect(message).toMatch(/Add movie 53536 to your Simkl library as Plan to Watch\?/);
+    expect(message).not.toContain("[simkl");
     expect(message).toMatch(/movie 53536/); // the title the cached lookup returned
     expect(message).toMatch(/Titles already in your library move to Plan to Watch\./);
   });
@@ -51,8 +51,8 @@ describe('confirmed-write server: round 1', () => {
     const c = await connect(h.instances[0]!, 'simkl-write', { answer: m => ((message = m), { action: 'accept', content: { confirm: false } }) });
     const items = Array.from({ length: 12 }, (_, i) => ({ type: 'movie', ids: { simkl: 1000 + i }, title: `Film ${i}`, year: 2000 }));
     await c.call('simkl_update_library', { action: 'remove_history', items });
-    expect(message).toMatch(/12 titles:/);
-    expect(message).toMatch(/movie 53536 \[simkl 1000\] — movie/); // the catalog's title for the ID, not the caller's
+    expect(message).toMatch(/12 movies/);
+    expect(message).toMatch(/title not verified \[simkl 1000\]/);
     expect(message).not.toMatch(/Film 0/);
     expect(message).toMatch(/… and 2 more/);
     expect(message).toMatch(/also deletes its rating/);
@@ -72,7 +72,7 @@ describe('confirmed-write server: round 1', () => {
       ],
     });
     expect(message).not.toMatch(/Some Other Film/);
-    expect(message).toMatch(/movie 53536 \[simkl 53536\] — movie, rating 2\/10/);
+    expect(message).toMatch(/movie 53536 — rating 2\/10/);
     expect(message).toMatch(/"Claimed Title" as named by the assistant, not verified \[imdb tt0000001\]/);
   });
 
@@ -433,4 +433,78 @@ describe('servers and scopes', () => {
     expect(r.text).toMatch(/read-only/);
     expect(h.writes()).toEqual([]);
   });
+});
+
+it('names the cached destination and reports confirmed additions without verifying upstream', async () => {
+  const h = await setup();
+  h.route({ 'POST /lists/{id}/items': () => json(201, { added: 1, existing: 0, wrong_type: [] }) });
+  const c = await connect(h.instances[0]!, 'simkl-write', { answer: () => ACCEPT });
+  await c.call('simkl_get_lists', { action: 'user_lists' });
+  const out = await c.call('simkl_manage_lists', { action: 'add_items', list_id: 5, items: [MOVIE] });
+  expect(c.messages[0]).toContain('Add movie 53536 to “Mine”?');
+  expect(out).toMatchObject({ added: 1, existing: 0, verification_required: false, message: expect.stringContaining('Added movie 53536 to “Mine”.') });
+  expect(h.ops()).toEqual(['GET /lists/user/{userId}', 'GET /movies/{id}', 'POST /lists/{id}/items']);
+});
+
+it('distinguishes existing, updated and incompatible list entries', async () => {
+  const h = await setup();
+  h.route({ 'POST /lists/{id}/items': () => json(200, { updated: 1, existing: 1, wrong_type: [{ ids: { simkl: 5 } }] }) });
+  const c = await connect(h.instances[0]!, 'simkl-write-unconfirmed');
+  const out = await c.call('simkl_manage_lists', { action: 'add_items', list_id: 5, items: [MOVIE, MOVIE, MOVIE] });
+  expect(out).toMatchObject({ status: 'partial', updated: 1, existing: 1, wrong_type: 1 });
+});
+
+it('rejects a named approval invalidated before acceptance', async () => {
+  const h = await setup();
+  const c = await connect(h.instances[0]!, 'simkl-write', { answer: async () => {
+    await h.instances[0]!.deps.lists.invalidate(USER, [5]);
+    return ACCEPT;
+  } });
+  await c.call('simkl_get_lists', { action: 'user_lists' });
+  const result = await attempt(c.call('simkl_manage_lists', { action: 'delete', list_id: 5 }));
+  expect(c.messages[0]).toContain('Delete “Mine”?');
+  expect(result.text).toContain('expired');
+  expect(h.writes()).toEqual([]);
+});
+
+it('reports mixed episode removals without claiming the show or its rating is removed', async () => {
+  const h = await setup();
+  h.route({ 'POST /sync/history/remove': () => json(200, { deleted: { episodes: 1 }, not_found: { episodes: [{ number: 2 }] } }) });
+  const c = await connect(h.instances[0]!, 'simkl-write', { answer: () => ACCEPT });
+  const items = [{ type: 'show', ids: { simkl: 17465 }, seasons: [{ number: 1, episodes: [{ number: 1 }, { number: 2 }] }] }];
+  const out = await c.call('simkl_update_library', { action: 'remove_history', items });
+  expect(c.messages[0]).not.toContain('deletes its rating');
+  expect(out).toMatchObject({ status: 'partial', deleted: 1, not_found: 1 });
+});
+
+it('flags a fully incompatible or unmatched list request as rejected', async () => {
+  const h = await setup();
+  h.route({ 'POST /lists/{id}/items': () => json(200, { added: 0, wrong_type: [{}], not_found: [{}] }) });
+  const c = await connect(h.instances[0]!, 'simkl-write-unconfirmed');
+  const result = await attempt(c.call('simkl_manage_lists', { action: 'add_items', list_id: 5, items: [MOVIE, MOVIE] }));
+  expect(result.ok).toBe(false);
+  expect(result.text).toContain('1 wrong type, 1 not found');
+});
+
+it('invalidates favorite IDs returned by Simkl, not the library', async () => {
+  const h = await setup();
+  const cache = h.instances[0]!.deps.lists;
+  await cache.read(USER, 7, '{}', false, async () => ({ id: 7, name: 'Favorites' }));
+  h.route({ 'POST /lists/favorites': () => json(201, { added: 1, lists: { movies: { id: 7 }, tv: null } }) });
+  const c = await connect(h.instances[0]!, 'simkl-write-unconfirmed');
+  await c.call('simkl_manage_lists', { action: 'add_favorites', items: [MOVIE] });
+  expect(await cache.identity(USER, 7)).toBeUndefined();
+});
+
+it('rejects a directory approval when a different cached page reveals a rename', async () => {
+  const h = await setup();
+  const c = await connect(h.instances[0]!, 'simkl-write', { answer: async () => {
+    await h.instances[0]!.deps.lists.read(USER, 5, '{}', true, async () => ({ id: 5, name: 'Renamed' }));
+    return ACCEPT;
+  } });
+  await c.call('simkl_get_lists', { action: 'user_lists' });
+  const result = await attempt(c.call('simkl_manage_lists', { action: 'delete', list_id: 5 }));
+  expect(c.messages[0]).toContain('Delete “Mine”?');
+  expect(result.text).toContain('expired');
+  expect(h.writes()).toEqual([]);
 });

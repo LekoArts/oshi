@@ -36,7 +36,7 @@ export function updateLibraryPlan(input: UpdateLibraryInput): WritePlan {
       if (to === 'completed') consequences.push('Marking as Completed also adds them to your watch history.');
       return {
         call: { key: 'POST /sync/add-to-list', body: syncBody(items, fields, { to }), batched: true },
-        summary: `Add to your Simkl library as ${STATUS_LABEL[to]}`,
+        summary: `Add {titles} to your Simkl library as ${STATUS_LABEL[to]}`,
         items,
         consequences,
       };
@@ -46,7 +46,7 @@ export function updateLibraryPlan(input: UpdateLibraryInput): WritePlan {
       const items = needItems(input, fields);
       return {
         call: { key: 'POST /sync/history', body: syncBody(items, fields), batched: true },
-        summary: 'Log these as watched in your Simkl history',
+        summary: 'Log {titles} as watched in your Simkl history',
         items,
         consequences: [
           'Titles not yet in your library are added to it.',
@@ -57,11 +57,16 @@ export function updateLibraryPlan(input: UpdateLibraryInput): WritePlan {
     case 'remove_history': {
       const fields: Field[] = ['title', 'year', 'seasons'];
       const items = needItems(input, fields);
+      const scoped = items.some(i => i.seasons?.length);
       return {
         call: { key: 'POST /sync/history/remove', body: syncBody(items, fields), batched: true },
-        summary: 'Remove from your Simkl library and watch history',
+        summary: scoped ? 'Remove selected watch history for {titles}' : 'Remove {titles} from your Simkl library and watch history',
         items,
-        consequences: ['Removing a title from your library also deletes its rating.', IRREVERSIBLE],
+        consequences: [
+          ...(scoped ? ['Removing selected episodes keeps the show in your library.'] : []),
+          ...(items.some(i => !i.seasons?.length) ? ['Removing a title from your library also deletes its rating.'] : []),
+          IRREVERSIBLE,
+        ],
       };
     }
     case 'edit_history_dates': {
@@ -69,7 +74,7 @@ export function updateLibraryPlan(input: UpdateLibraryInput): WritePlan {
       const items = needItems(input, fields);
       return {
         call: { key: 'POST /sync/history/edit-dates', body: syncBody(items, fields), batched: true },
-        summary: 'Change the added/watched dates in your Simkl history',
+        summary: 'Change the added/watched dates for {titles}',
         items,
         consequences: ['The current dates are overwritten.'],
       };
@@ -80,7 +85,7 @@ export function updateLibraryPlan(input: UpdateLibraryInput): WritePlan {
       for (const item of items) if (item.memo === undefined) throw new Error('Every item needs "memo" for action "edit_history_memos".');
       return {
         call: { key: 'POST /sync/history/edit-memos', body: syncBody(items, fields), batched: true },
-        summary: 'Change the memos on your Simkl library entries',
+        summary: 'Change the memos for {titles}',
         items,
         consequences: ['The current memos are overwritten (an empty memo clears it).'],
       };
@@ -91,7 +96,7 @@ export function updateLibraryPlan(input: UpdateLibraryInput): WritePlan {
       for (const item of items) if (item.rating === undefined) throw new Error('Every item needs "rating" (1-10) for action "set_ratings".');
       return {
         call: { key: 'POST /sync/ratings', body: syncBody(items, fields), batched: true },
-        summary: 'Rate these titles on Simkl',
+        summary: 'Rate {titles} on Simkl',
         items,
         consequences: [
           'Any existing rating is replaced.',
@@ -104,7 +109,7 @@ export function updateLibraryPlan(input: UpdateLibraryInput): WritePlan {
       const items = needItems(input, fields);
       return {
         call: { key: 'POST /sync/ratings/remove', body: syncBody(items, fields), batched: true },
-        summary: 'Delete your Simkl ratings for these titles',
+        summary: 'Delete your Simkl ratings for {titles}',
         items,
         consequences: [IRREVERSIBLE],
       };
@@ -128,6 +133,7 @@ export function updateLibraryTool(deps: ToolDeps, opts: WriteOptions) {
     title: 'Update Simkl library',
     description:
       'Change the signed-in user\'s Simkl library: statuses, watch history, dates, memos, ratings and playback positions. ' +
+      'Use Simkl’s returned counts. Do not fetch again to verify success unless the user asks or the outcome is uncertain. ' +
       (opts.approvals ? 'The user confirms each change in a form before anything is sent to Simkl.' : 'Changes are applied immediately.'),
     inputSchema: updateLibraryInput,
     outputSchema: writeOutputSchema,
