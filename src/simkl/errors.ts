@@ -35,6 +35,12 @@ export class SimklClientIdError extends SimklError {
   }
 }
 
+export class SimklPremiumError extends SimklError {
+  constructor() {
+    super('Simkl requires PRO or VIP for this operation (VIP for collaborators). Do not retry or reconnect.');
+  }
+}
+
 /** Simkl returned 401/403 for the user's token. */
 export class SimklAuthError extends SimklError {
   constructor(

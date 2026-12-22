@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { EndpointKey } from '../../simkl/endpoints';
 import { chunkSyncBody, type RequestOptions } from '../../simkl/client';
-import { SimklQuotaError, SimklUncertainOutcomeError } from '../../simkl/errors';
+import { SimklPremiumError, SimklQuotaError, SimklUncertainOutcomeError } from '../../simkl/errors';
 import { simklId } from '../../simkl/links';
 import { clean, isObj, required, type Json, type ToolDeps } from '../shared';
 
@@ -13,20 +13,20 @@ export const ids = z
   .refine(v => Object.values(v).some(x => x !== '' && x !== 0), 'ids needs at least one ID (simkl, imdb, tmdb, tvdb, mal, …)')
   .describe('Any IDs Simkl knows, e.g. { "simkl": 53992 } or { "imdb": "tt0111161" }. Prefer simkl IDs from read tools.');
 
-const episode = z.object({ number: z.number().int().min(0), watched_at: z.string().max(40).optional() });
-const season = z.object({ number: z.number().int().min(0), episodes: z.array(episode).max(500).optional() });
+const episode = z.strictObject({ number: z.number().int().min(0), watched_at: z.iso.datetime({ offset: true }).max(40).optional() });
+const season = z.strictObject({ number: z.number().int().min(0), episodes: z.array(episode).min(1).max(500).optional() });
 
-export const itemSchema = z.object({
+export const itemSchema = z.strictObject({
   type: z.enum(['movie', 'show', 'anime']).describe('movie, show (TV) or anime.'),
   ids,
   title: z.string().max(300).optional().describe('Optional; shown in the confirmation and helps Simkl match.'),
   year: z.number().int().min(1800).max(2200).optional(),
   rating: z.number().int().min(1).max(10).optional().describe('set_ratings: 1-10.'),
-  watched_at: z.string().max(40).optional().describe('add_history / edit_history_dates: ISO 8601 date-time. Use 1970-01-01T00:00:01Z when the user does not remember ("a very long time ago").'),
-  added_at: z.string().max(40).optional().describe('edit_history_dates: ISO 8601 date-time the title was added.'),
+  watched_at: z.iso.datetime({ offset: true }).max(40).optional().describe('add_history / edit_history_dates: ISO 8601 date-time. Use 1970-01-01T00:00:01Z when the user does not remember ("a very long time ago").'),
+  added_at: z.iso.datetime({ offset: true }).max(40).optional().describe('edit_history_dates: ISO 8601 date-time the title was added.'),
   memo: z.string().max(140).optional().describe('edit_history_memos: the memo text ("" clears it).'),
   memo_private: z.boolean().optional().describe('edit_history_memos: true keeps the memo private.'),
-  seasons: z.array(season).max(100).optional().describe('Shows/anime: limit history changes to these seasons/episodes.'),
+  seasons: z.array(season).min(1).max(100).optional().describe('Shows/anime: limit history changes to these seasons/episodes.'),
 });
 type Item = z.infer<typeof itemSchema>;
 export type Field = 'title' | 'year' | 'rating' | 'watched_at' | 'added_at' | 'memo' | 'seasons';
@@ -86,6 +86,7 @@ export interface WritePlan {
   items: Item[];
   /** Non-item targets shown in the preview, e.g. "List: 123". */
   target?: string;
+  targetStatus?: string;
   consequences: string[];
 }
 
@@ -112,10 +113,13 @@ const PREVIEW_ITEMS = 10;
  * every Simkl string is stripped of control characters and capped.
  */
 export async function previewMessage(deps: ToolDeps, plan: WritePlan, user: number, tracingContext?: RequestOptions['tracingContext']) {
+  if (plan.items.length > PREVIEW_ITEMS)
+    throw new Error(`Split this change into confirmations of at most ${PREVIEW_ITEMS} titles. Nothing changed.`);
+  for (const item of plan.items) if (item.seasons) seasonsText(item.seasons, true);
   const id = Number(plan.call.params?.id);
   const list = id && plan.call.key.includes('/lists/') ? await deps.lists.identity(user, id) : undefined;
   const destination = list ? `“${clean(list.name)}”` : `list ${id}`;
-  const labels = await Promise.all(plan.items.slice(0, PREVIEW_ITEMS).map(item => itemLabel(deps, item, tracingContext)));
+  const labels = await Promise.all(plan.items.map(item => itemLabel(deps, item, tracingContext)));
   const n = plan.items.length;
   const kind = n && plan.items.every(i => i.type === plan.items[0].type) ? TYPE_LABEL[plan.items[0].type] : 'title';
   const subject = n === 1 ? labels[0].label : `${n} ${kind}${kind === 'anime' ? '' : 's'}`;
@@ -127,7 +131,6 @@ export async function previewMessage(deps: ToolDeps, plan: WritePlan, user: numb
       const ambiguous = labels.some(other => other !== item && other.name === item.name);
       lines.push(`• ${item.label}${ambiguous && item.verified ? ` [${item.ids}]` : ''}`);
     }
-    if (n > PREVIEW_ITEMS) lines.push(`… and ${n - PREVIEW_ITEMS} more`);
   }
   lines.push(...plan.consequences);
   return { message: lines.join('\n'), revision: list?.revision, subject: id && n === 1 && labels[0].verified ? labels[0].name : undefined, destination: id ? destination : undefined };
@@ -170,7 +173,7 @@ async function itemLabel(deps: ToolDeps, item: Item, tracingContext?: RequestOpt
 const SEASONS_BUDGET = 300;
 
 /** Lists seasons and episodes up to a length budget, then says exactly how much was left out instead of cutting mid-word. */
-export function seasonsText(seasons: z.infer<typeof season>[]): string {
+export function seasonsText(seasons: z.infer<typeof season>[], requireComplete = false): string {
   const parts: string[] = [];
   let used = 0;
   let moreSeasons = 0;
@@ -202,6 +205,7 @@ export function seasonsText(seasons: z.infer<typeof season>[]): string {
     }
     moreEpisodes += s.episodes.length - i;
   }
+  if (requireComplete && (moreEpisodes || moreSeasons)) throw new Error('Split the episode selection into smaller confirmations so every target is visible. Nothing changed.');
   const rest = [
     moreEpisodes ? `${moreEpisodes} more episode${moreEpisodes === 1 ? '' : 's'}` : '',
     moreSeasons ? `${moreSeasons} more whole season${moreSeasons === 1 ? '' : 's'}` : '',
@@ -233,11 +237,15 @@ export function mutationCounts(chunks: ChunkOutcome[]) {
   const totals: Record<string, number> = {};
   function amount(v: unknown): number {
     if (Array.isArray(v)) return v.length;
-    if (isObj(v)) return Object.values(v).reduce<number>((sum, value) => sum + amount(value), 0);
+    if (isObj(v)) {
+      const { statuses, ...counters } = v;
+      return Object.values(counters).reduce<number>((sum, value) => sum + amount(value), 0) || amount(statuses);
+    }
     return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : 0;
   }
   for (const c of chunks) {
     if (!c.ok || !isObj(c.result)) continue;
+    if (Array.isArray(c.result.errors)) totals.refused = (totals.refused ?? 0) + c.result.errors.length;
     for (const key of ['added', 'updated', 'existing', 'deleted', 'removed', 'wrong_type', 'not_found']) {
       if (key in c.result) totals[key] = (totals[key] ?? 0) + amount(c.result[key]);
     }
@@ -257,24 +265,26 @@ export async function perform(
   quotaText: (err: SimklQuotaError) => string,
 ): Promise<ChunkOutcome[]> {
   const outcomes: ChunkOutcome[] = [];
-  let quota: string | undefined;
+  let stopReason: string | undefined;
   const c = plan.call;
   const bodies = c.batched && c.body ? chunkSyncBody(c.body) : [c.body];
   for (const body of bodies) {
     const chunk = outcomes.length;
     const items = countItems(body);
-    if (quota) {
-      outcomes.push({ chunk, items, ok: false, error: `Not sent: ${quota}` });
+    if (stopReason) {
+      outcomes.push({ chunk, items, ok: false, error: `Not sent: ${stopReason}` });
       continue;
     }
     try {
       const result = await call(c.key, { params: c.params, body });
-      if (isObj(result) && result.error) throw new Error(result.error === 'premium_only' ? 'Custom lists require Simkl PRO or VIP.' : 'Simkl rejected this request.');
+      if (isObj(result) && result.error === 'premium_only') throw new SimklPremiumError();
+      if (isObj(result) && result.error) throw new Error('Simkl rejected this request.');
       // `ok` means Simkl accepted the request; how many titles it could not match is reported separately in not_found.
       outcomes.push({ chunk, items, ok: true, result, not_found: countNotFound(result) });
     } catch (err) {
-      if (err instanceof SimklQuotaError) quota = quotaText(err);
-      const error = err instanceof SimklUncertainOutcomeError ? UNCERTAIN.replace('simkl_get_library', c.key.includes('/lists') ? 'simkl_get_lists (refresh: true)' : 'simkl_get_library (refresh: true)') : (quota ?? errorText(err));
+      if (err instanceof SimklPremiumError) stopReason = err.message;
+      if (err instanceof SimklQuotaError) stopReason = quotaText(err);
+      const error = err instanceof SimklUncertainOutcomeError ? UNCERTAIN.replace('simkl_get_library', c.key.includes('/lists') ? 'simkl_get_lists (refresh: true)' : 'simkl_get_library (refresh: true)') : (stopReason ?? errorText(err));
       outcomes.push({ chunk, items, ok: false, error });
     }
   }
@@ -285,10 +295,11 @@ const errorText = (err: unknown) => clean(err instanceof Error ? err.message : '
 
 export const writeOutputSchema = z.object({
   action: z.string(),
-  status: z.enum(['applied', 'partial', 'cancelled']),
+  status: z.enum(['applied', 'partial', 'cancelled', 'unchanged']),
   confirmation: z.enum(['server', 'none']),
   message: z.string(),
   verification_required: z.boolean().optional(),
+  refused: z.number().optional(),
   added: z.number().optional(), updated: z.number().optional(), existing: z.number().optional(),
   deleted: z.number().optional(), removed: z.number().optional(), wrong_type: z.number().optional(), not_found: z.number().optional(),
   chunks: z

@@ -45,12 +45,12 @@ describe('Simkl request spans', () => {
     const root = instance.startSpan({ type: SpanType.MCP_SERVER_REQUEST, name: 'tools/call simkl_calendar' });
     const { fetch } = stubFetch(() => json(200, []));
     const client = new SimklClient({ clientId: 'cid-1', db: memoryDb(), fetch });
-    recordQuery(root, { from: 'PRIVATE', id: 'PRIVATE', page: 2, refresh: true });
+    recordQuery(root, { from: 'PRIVATE', ids: ['PRIVATE', 'PRIVATE'], status: 'plantowatch', type: 'movies', user_id: 'PRIVATE', page: 2, refresh: true });
     for (let i = 0; i < 2; i++) await fetchCalendar(client, { type: 'tv' }, { currentSpan: root });
     root.end();
     await instance.shutdown();
     expect(JSON.stringify(ended)).not.toContain('PRIVATE');
-    expect(ended.find(s => s.name === 'tools/call simkl_calendar')?.metadata).toMatchObject({ upstreamRequests: 1, cdnRequests: 1, cacheHits: 1, cacheMisses: 1, page: 2, forceCheck: 1, dateFilter: 1, idFilter: 1 });
+    expect(ended.find(s => s.name === 'tools/call simkl_calendar')?.metadata).toMatchObject({ upstreamRequests: 1, cdnRequests: 1, cacheHits: 1, cacheMisses: 1, page: 2, forceCheck: 1, dateFilter: 1, idFilter: 1, titleCount: 2, status_plantowatch: 1, type_movies: 1, targetProfile: 1, explicitPage: 1 });
   });
 
   it('records a child span per upstream request with non-secret attributes only', async () => {
@@ -157,4 +157,13 @@ it('never exports arbitrary upstream error values or MCP error payloads', async 
   await instance.shutdown();
   expect(JSON.stringify(ended)).not.toContain('PRIVATE_SENTINEL');
   expect(ended.find(s => s.name === 'tools/call simkl_get_lists')?.metadata).toMatchObject({ outcome: 'error' });
+});
+
+it.each(['declined', 'cancelled'])('distinguishes a wire-visible %s form from tool failures', async outcome => {
+  const { exporter, ended } = capture();
+  const instance = createObservability([exporter]).getDefaultInstance()!;
+  const root = instance.startSpan({ type: SpanType.MCP_SERVER_REQUEST, name: 'tools/call simkl_update_library' });
+  root.end({ output: { isError: true, content: [{ type: 'text', text: `Tool 'simkl_update_library' was ${outcome}` }] } });
+  await instance.shutdown();
+  expect(ended[0]?.metadata).toMatchObject({ outcome });
 });

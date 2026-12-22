@@ -62,7 +62,7 @@ describe('read tools', () => {
       ['simkl_discover', { action: 'changes' }],
       ['simkl_calendar', { type: 'tv' }],
       ['simkl_get_library', { action: 'items' }], // ids.simkl from /sync
-      ['simkl_get_library', { action: 'ratings', type: 'movies' }],
+      ['simkl_get_library', { action: 'ratings', type: 'movies', detail: 'full' }],
       ['simkl_get_lists', { action: 'list', list_id: 5 }],
     ];
     for (const [tool, input] of calls) {
@@ -334,9 +334,12 @@ it('upgrades a warm snapshot once, filters recorded episodes on a DST day and re
   const next = ACTIVITIES('A2');
   next.tv_shows.rated_at = 'S2';
   h.route({ 'GET /sync/activities': () => json(200, next), 'GET /sync/ratings/{type}/{rating}': () => json(200, {
-    shows: [{ show: { title: 'Test', ids: { simkl: 8 } }, status: 'completed', user_rating: 9 }],
+    shows: [{ show: { title: 'Test', ids: { simkl: 8 } }, status: 'completed', user_rating: 9, user_rated_at: '2026-03-11T00:00:00Z' }],
   }) });
   const rated = await exec(h, 'simkl_get_watch_history', { ...input, refresh: true, to: '2026-03-10' });
+  const ratings = await exec(h, 'simkl_get_library', { action: 'ratings' });
+  expect(ratings.results).toMatchObject({ shows: [{ user_rating: 9, user_rated_at: '2026-03-11T00:00:00Z' }] });
+  expect(JSON.stringify(ratings.results)).not.toMatch(/seasons|watched_at/);
   expect(rated.results).toMatchObject([{ latest_title_watch: true }, { episode: { episode: 3 } }, { episode: { episode: 2 } }, { episode: { episode: 1 } }]);
 });
 
@@ -381,4 +384,52 @@ it('orders mixed date-only releases and timed episodes by local day before pagin
     c.url.pathname.endsWith('/tv.json') ? [{ title: 'Episode', date: '2026-03-09T03:59:59Z' }] : []) });
   const out = await exec(h, 'simkl_calendar', { type: 'all', from: '2026-03-08', to: '2026-03-09', timezone: 'America/New_York', limit: 1 });
   expect(out).toMatchObject({ next_page: 2, results: [{ title: 'Episode' }] });
+});
+
+it('checks several titles together and reuses personal ratings without a second fetch', async () => {
+  const h = await setup();
+  h.route({ 'GET /sync/all-items/{type}/{status}': c => json(200, c.url.pathname.includes('/movies') ?
+    { movies: [1, 2].map(simkl => ({ movie: { title: `Film ${simkl}`, ids: { simkl } }, user_rating: 8, status: 'completed', last_watched_at: '2026-03-01T10:00:00Z' })) } : {}) });
+  const out = await exec(h, 'simkl_get_library', { action: 'items', ids: [1, 2, 3] });
+  expect(out).toMatchObject({ unmatched_ids: [3], results: [{ user_rating: 8, status: 'completed', last_watched_at: '2026-03-01T10:00:00Z' }, { user_rating: 8 }] });
+  const before = h.ops().length;
+  expect(await exec(h, 'simkl_get_library', { action: 'ratings', rating: '8' })).toMatchObject({ results: { movies: [{ user_rating: 8 }, { user_rating: 8 }] } });
+  expect(h.ops()).toHaveLength(before);
+});
+
+it('bounds single-category calendar overviews and preserves explicit pages', async () => {
+  const h = await setup();
+  h.route({ 'GET /calendar/v2/{year}/{month}/{type}.json': () => json(200,
+    Array.from({ length: 95 }, (_, i) => ({ title: `Release ${i}`, date: '2026-03-08' }))) });
+  const input = { type: 'tv', from: '2026-03-08' };
+  const out = await exec(h, 'simkl_calendar', input);
+  expect(out).toMatchObject({ overview: true, total: 95 });
+  expect(out.results).toHaveLength(5);
+  expect(Buffer.byteLength(JSON.stringify(out))).toBeLessThan(4096);
+  expect((await exec(h, 'simkl_calendar', { ...input, page: 2 })).results).toHaveLength(45);
+});
+
+it('finds the next scheduled episode without downloading title details', async () => {
+  const h = await setup();
+  h.route({ 'GET /tv/episodes/{id}': () => json(200, ['2099-12-01', '2000-01-01', '2099-01-01'].map(date => ({ date: `${date}T00:00:00Z`, description: 'x'.repeat(32000) }))) });
+  const out = await exec(h, 'simkl_get_item', { type: 'tv', id: 1, next_episode: true });
+  expect(out.results).toMatchObject({ date: '2099-01-01T00:00:00Z' });
+  expect(Buffer.byteLength(JSON.stringify(out))).toBeLessThan(1024);
+  expect(h.ops()).toEqual(['GET /tv/episodes/{id}']);
+});
+
+it('separates recent title JSON from image redirects and never substitutes self for a username', async () => {
+  const h = await setup();
+  h.route({ 'GET /users/recently-watched-background/{user_id}': c => c.url.searchParams.has('image') ?
+    new Response(null, { status: 302, headers: { location: 'https://simkl.in/posters/1.jpg' } }) :
+    json(200, { id: 1, title: 'Film', url: 'https://simkl.com/movies/1/film' }) });
+  const out = await exec(h, 'simkl_get_profile', { action: 'recent', user_id: 123 });
+  expect(out.results).toMatchObject({ title: 'Film', simkl_url: 'https://simkl.com/movies/1/film' });
+  expect(h.stub.calls[0]?.url.pathname).toMatch(/\/123$/);
+  expect((await exec(h, 'simkl_get_profile', { action: 'recent_cover', user_id: 123 })).results).toMatchObject({ image_url: 'https://simkl.in/posters/1.jpg' });
+  expect(h.stub.calls[1]?.url.searchParams.get('image')).toBe('poster');
+  await expect(exec(h, 'simkl_get_profile', { action: 'settings', user_id: 123 })).rejects.toThrow(/signed-in/);
+  expect(JSON.stringify(await exec(h, 'simkl_get_lists', { action: 'user_lists', username: 'unknown' }))).toMatch(/validation failed/i);
+  expect(JSON.stringify(await exec(h, 'simkl_get_profile', { action: 'recent', username: 'unknown' }))).toMatch(/validation failed/i);
+  expect(h.ops()).toHaveLength(2);
 });

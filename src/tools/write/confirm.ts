@@ -105,6 +105,15 @@ export async function runWrite(deps: ToolDeps, opts: WriteOptions, tool: string,
   const approvals = opts.approvals;
   // Resolves the grant's Simkl session and records the user as active (event cadence), on every round.
   const user = await userCaller(deps, context);
+  if (plan.targetStatus && !context?.resumeData && plan.items.every(i => typeof i.ids.simkl === 'number' && Object.keys(i.ids).length === 1)) {
+    const fresh = await deps.library.freshAt(user.simklUserId);
+    if (fresh) {
+      const rows = await deps.library.items(user.simklUserId, { status: plan.targetStatus, ids: plan.items.map(i => Number(i.ids.simkl)) });
+      if (plan.items.every(i => rows.some(r => r.simkl_id === i.ids.simkl && r.type === (i.type === 'anime' ? 'anime' : `${i.type}s`))))
+        return { action: input.action, status: 'unchanged', confirmation: 'none', existing: plan.items.length, verification_required: false,
+          message: `Already in ${plan.targetStatus} as of ${new Date(fresh).toISOString()}. No request sent. Refresh the library if this looks wrong.` };
+    }
+  }
   let subject: string | undefined;
   let destination: string | undefined;
   if (approvals) {
@@ -167,11 +176,18 @@ export async function runWrite(deps: ToolDeps, opts: WriteOptions, tool: string,
   const sentItems = succeeded.reduce((n, c) => n + c.items, 0);
   const scoped = plan.items.some(i => i.seasons?.length);
   const changed = counts.added || counts.updated || counts.deleted || counts.removed || counts.existing;
-  if (!scoped && !changed && !failed.length && sentItems && notFound + (counts.wrong_type ?? 0) >= sentItems) {
+  if ((!scoped || input.action === 'edit_history_dates') && !changed && !failed.length && sentItems && notFound + (counts.wrong_type ?? 0) >= sentItems) {
     if (counts.wrong_type) throw new Error(`Simkl rejected all titles (${counts.wrong_type} wrong type, ${notFound} not found); ${NOTHING_CHANGED}.`);
     throw new Error(`${summary}: Simkl did not find any of these titles; ${NOTHING_CHANGED}. Check the IDs with simkl_search.`);
   }
   const problems: string[] = [];
+  if (counts.refused) {
+    const incomplete = succeeded.some(c => isObj(c.result) && Array.isArray(c.result.errors) &&
+      c.result.errors.some(e => isObj(e) && isObj(e.error) && e.error.code === 'not_completed'));
+    const refusal = `Simkl refused ${counts.refused} entries${incomplete ? ': watch dates require completed movies (not_completed)' : ''}`;
+    if (!changed && !failed.length) throw new Error(`${refusal}. ${NOTHING_CHANGED}.`);
+    problems.push(refusal);
+  }
   if (counts.wrong_type) problems.push(`Simkl rejected ${counts.wrong_type} because the media type does not match the list`);
   if (failed.length) problems.push(`${chunks.length - failed.length} of ${chunks.length} requests succeeded`);
   if (notFound) problems.push(scoped ? `Simkl reported ${notFound} unmatched entries` : `Simkl did not find ${notFound} of ${sentItems} titles, so nothing changed for those`);

@@ -106,6 +106,8 @@ With the second address, every change works like this:
 2. Oshi shows you a form. It says exactly what will change: the action, the titles, how many, and side effects. For example: "Removing a title also deletes its rating."
 3. The change happens only if you accept.
 
+Confirm up to 10 titles at a time. Split long episode selections and keep whole-title removals separate from episode removals. When logging an earlier watch, include `watched_at` with its timezone offset. Otherwise Simkl uses the request time.
+
 Each confirmation works only once and expires after 10 minutes.
 
 Your assistant app must be able to show these forms. If it can't, Oshi refuses the change and explains why. It never changes your library without asking. If your app can't show forms, use the third address instead.
@@ -189,13 +191,15 @@ Oshi offers eight lookup tools and four interactive views. The write addresses a
 | Tool | What it does |
 | - | - |
 | `simkl_search` | Find titles by name, by ID from another site (IMDb, TMDB, TVDB, MyAnimeList and others), or by file name. Pick a random title. Turn a link into a Simkl page. |
-| `simkl_get_item` | Show details of one movie, show or anime, with its episodes if you want. |
+| `simkl_get_item` | Show details of one movie, show or anime, with its episodes if you want. Use `next_episode: true` for just the next scheduled airing. |
 | `simkl_discover` | Show what's trending on Simkl, new on DVD, best rated, premiering, airing, by genre, or recently changed. |
-| `simkl_calendar` | Find episodes and movie releases together or separately. Ask for upcoming releases, a month or a date range of up to 31 days. Combined public searches over 50 entries default to counts and up to five examples per category. Set `page: 1` to browse the full list. |
+| `simkl_calendar` | Find episodes and movie releases together or separately. Ask for upcoming releases, a month or a date range of up to 31 days. Public searches over 15 entries default to counts and up to five examples per category. Set `page: 1` to browse the full list. |
 | `simkl_get_watch_history` | Find what you watched today, yesterday or between two dates in your timezone. |
-| `simkl_get_library` | Show your library by type and status, what changed recently, your ratings, paused playbacks, and what others rated. |
+| `simkl_get_library` | Use `action: items` with `ids` to check up to 50 titles at once. Show your library by type and status, what changed recently, your ratings, paused playbacks, and what others rated. |
 | `simkl_get_lists` | Show your lists and what is in them. |
-| `simkl_get_profile` | Show your account settings, statistics and latest cover image. |
+| `simkl_get_profile` | Show your account settings. For a public profile, pass a numeric `user_id` to get statistics, the latest title (`recent`) or its image (`recent_cover`). |
+
+Simkl does not offer a username lookup, a following feed or a friend’s full history through these endpoints. Ask for the numeric ID instead of guessing.
 
 **Viewing history has limits.** Oshi uses recorded episode dates and the latest watch date for each title. It skips unknown dates and does not include separate rewatch sessions. An empty result means no recorded matches, not proof you watched nothing. The first episode query loads a more detailed library snapshot. Later queries reuse it.
 

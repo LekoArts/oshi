@@ -280,10 +280,19 @@ export class LibrarySync {
     return raw == null ? null : (JSON.parse(String(raw)) as Activities);
   }
 
+  async freshAt(user: number) {
+    const s = await this.state(user);
+    return s.hasSnapshot && s.cleanGen === s.dirtyGen && s.syncedAt > this.now() - FRESH_MS ? s.syncedAt : undefined;
+  }
+
   /** Rows of the user's snapshot, newest additions first. */
-  async items(simklUserId: number, filter: { type?: LibraryType; status?: string; id?: number } = {}): Promise<LibraryRow[]> {
+  async items(simklUserId: number, filter: { type?: LibraryType; status?: string; id?: number; ids?: number[] } = {}): Promise<LibraryRow[]> {
     const where = ['simkl_user_id = ?'];
     const args: (string | number)[] = [simklUserId];
+    if (filter.ids?.length) {
+      where.push(`simkl_id IN (${filter.ids.map(() => '?').join(',')})`);
+      args.push(...filter.ids);
+    }
     if (filter.id) where.push('simkl_id = ?') && args.push(filter.id);
     if (filter.type) where.push('type = ?') && args.push(filter.type);
     if (filter.status) where.push('status = ?') && args.push(filter.status);
@@ -438,7 +447,7 @@ export class LibrarySync {
         return {
           sql: `INSERT INTO library_items (simkl_user_id, type, simkl_id, status, data_json, user_rating) VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT (simkl_user_id, type, simkl_id) DO UPDATE SET status = excluded.status, data_json = ${ratingOnly && episodeDates
-                  ? `json_set(library_items.data_json, '$.user_rating', excluded.user_rating, '$.status', excluded.status)`
+                  ? `json_set(library_items.data_json, '$.user_rating', excluded.user_rating, '$.status', excluded.status, '$.user_rated_at', json_extract(excluded.data_json, '$.user_rated_at'))`
                   : 'excluded.data_json'},
                 user_rating = excluded.user_rating`,
           args: [simklUserId, type, id, typeof e.status === 'string' ? e.status : null, JSON.stringify(e), rating],
@@ -458,9 +467,9 @@ export class LibrarySync {
         return id === undefined
           ? undefined
           : {
-              sql: `UPDATE library_items SET user_rating = ?, data_json = json_set(data_json, '$.user_rating', ?)
+              sql: `UPDATE library_items SET user_rating = ?, data_json = json_patch(json_set(data_json, '$.user_rating', ?), json_object('user_rated_at', ?))
                     WHERE simkl_user_id = ? AND type = ? AND simkl_id = ?`,
-              args: [rating, rating, simklUserId, type, id],
+              args: [rating, rating, rating && typeof entry.user_rated_at === 'string' ? entry.user_rated_at : null, simklUserId, type, id],
             };
       });
       for (const batch of [stmts, merges]) {

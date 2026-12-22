@@ -7,7 +7,7 @@ import { itemSchema, needItems, syncBody, WRITE_ANNOTATIONS, writeModelText, wri
 const STATUS_LABEL = { watching: 'Watching', plantowatch: 'Plan to Watch', hold: 'On Hold', completed: 'Completed', dropped: 'Dropped' } as const;
 const IRREVERSIBLE = 'This cannot be undone.';
 
-const updateLibraryInput = z.object({
+const updateLibraryInput = z.strictObject({
   action: z
     .enum(['add_to_list', 'add_history', 'remove_history', 'edit_history_dates', 'edit_history_memos', 'set_ratings', 'remove_ratings', 'remove_playback'])
     .describe(
@@ -36,6 +36,7 @@ export function updateLibraryPlan(input: UpdateLibraryInput): WritePlan {
       if (to === 'completed') consequences.push('Marking as Completed also adds them to your watch history.');
       return {
         call: { key: 'POST /sync/add-to-list', body: syncBody(items, fields, { to }), batched: true },
+        targetStatus: to,
         summary: `Add {titles} to your Simkl library as ${STATUS_LABEL[to]}`,
         items,
         consequences,
@@ -58,6 +59,7 @@ export function updateLibraryPlan(input: UpdateLibraryInput): WritePlan {
       const fields: Field[] = ['title', 'year', 'seasons'];
       const items = needItems(input, fields);
       const scoped = items.some(i => i.seasons?.length);
+      if (scoped && items.some(i => !i.seasons)) throw new Error('Remove whole titles separately from selected seasons or episodes.');
       return {
         call: { key: 'POST /sync/history/remove', body: syncBody(items, fields), batched: true },
         summary: scoped ? 'Remove selected watch history for {titles}' : 'Remove {titles} from your Simkl library and watch history',
@@ -72,6 +74,14 @@ export function updateLibraryPlan(input: UpdateLibraryInput): WritePlan {
     case 'edit_history_dates': {
       const fields: Field[] = ['title', 'year', 'added_at', 'watched_at', 'seasons'];
       const items = needItems(input, fields);
+      for (const item of items) {
+        if (item.type !== 'movie' && item.watched_at) throw new Error('Correct show and anime watch dates on individual episodes.');
+        if (item.seasons?.some(s => !s.episodes?.length || s.episodes.some(e => !e.watched_at)))
+          throw new Error('Provide a watched_at timestamp for every selected episode.');
+        const dates = [item.added_at, item.watched_at, ...(item.seasons ?? []).flatMap(s => s.episodes?.map(e => e.watched_at) ?? [])];
+        if (!dates.some(Boolean)) throw new Error('Provide an added_at or watched_at timestamp for each date correction.');
+        if (dates.some(d => d && Date.parse(d) > Date.now())) throw new Error('Date corrections cannot be in the future.');
+      }
       return {
         call: { key: 'POST /sync/history/edit-dates', body: syncBody(items, fields), batched: true },
         summary: 'Change the added/watched dates for {titles}',
@@ -99,7 +109,7 @@ export function updateLibraryPlan(input: UpdateLibraryInput): WritePlan {
         summary: 'Rate {titles} on Simkl',
         items,
         consequences: [
-          'Any existing rating is replaced.',
+          'Any existing rating is replaced. Rating a planned movie can move it to Completed (watched). Clearing the rating does not restore Plan to Watch.',
           'Titles not yet in your library are added to it (released movies as Completed, others by airing status).',
         ],
       };
@@ -111,7 +121,7 @@ export function updateLibraryPlan(input: UpdateLibraryInput): WritePlan {
         call: { key: 'POST /sync/ratings/remove', body: syncBody(items, fields), batched: true },
         summary: 'Delete your Simkl ratings for {titles}',
         items,
-        consequences: [IRREVERSIBLE],
+        consequences: ['Clearing a rating does not undo watched status.', IRREVERSIBLE],
       };
     }
     case 'remove_playback': {
@@ -133,7 +143,8 @@ export function updateLibraryTool(deps: ToolDeps, opts: WriteOptions) {
     title: 'Update Simkl library',
     description:
       'Change the signed-in user\'s Simkl library: statuses, watch history, dates, memos, ratings and playback positions. ' +
-      'Use Simkl’s returned counts. Do not fetch again to verify success unless the user asks or the outcome is uncertain. ' +
+      'For a past watch, resolve the requested local date and timezone first and include watched_at with offset in add_history (otherwise Simkl uses now). Ask if ambiguous. Use edit_history_dates only for existing watches. ' +
+      'Skip known duplicates. Use Simkl’s returned counts. Do not fetch again to verify success unless the user asks or the outcome is uncertain. ' +
       (opts.approvals ? 'The user confirms each change in a form before anything is sent to Simkl.' : 'Changes are applied immediately.'),
     inputSchema: updateLibraryInput,
     outputSchema: writeOutputSchema,

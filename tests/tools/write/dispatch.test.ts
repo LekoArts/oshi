@@ -87,3 +87,10 @@ describe('Simkl write semantics in plans and previews', () => {
     expect(dateText('2026-12-01T00:00:00Z')).toBe('at 2026-12-01T00:00:00Z');
   });
 });
+
+it('pins the first watch to the requested instant and rejects empty corrections', () => {
+  const watched_at = '2026-03-08T01:15:00-05:00';
+  const plan = updateLibraryPlan({ action: 'add_history', items: [{ ...MOVIE, watched_at }] });
+  expect(plan.call.body).toMatchObject({ movies: [{ watched_at }] });
+  expect(() => updateLibraryPlan({ action: 'edit_history_dates', items: [MOVIE] })).toThrow(/timestamp/);
+});

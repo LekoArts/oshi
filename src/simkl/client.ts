@@ -5,6 +5,7 @@ import { getEndpoint, type Endpoint, type EndpointKey } from './endpoints';
 import {
   SimklApiError,
   SimklAuthError,
+  SimklPremiumError,
   SimklClientIdError,
   SimklQuotaError,
   SimklSchedulerBusyError,
@@ -362,6 +363,7 @@ export class SimklClient {
         throw new SimklApiError(400, code, op);
       }
       if (res.status === 412) throw new SimklClientIdError();
+      if (res.status === 403 && code === 'premium_only') throw new SimklPremiumError();
       if (res.status === 401 || res.status === 403) throw new SimklAuthError(res.status, code);
       if (res.status === 500 || res.status === 502 || res.status === 503) {
         if (ep.retry === 'once') throw new SimklUncertainOutcomeError(op);

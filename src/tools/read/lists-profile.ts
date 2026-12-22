@@ -4,13 +4,13 @@ import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import type { RedirectResult } from '../../simkl/client';
 import { SIMKL_WEB_BASE } from '../../simkl/client';
-import { syncedAt, readResult, detailInput, nextPageFromBody, READ_ANNOTATIONS, readOutputSchema, required, toModelText, userCaller, withLinks, type ReadOutput, type ToolDeps } from '../shared';
+import { isObj, syncedAt, readResult, detailInput, nextPageFromBody, READ_ANNOTATIONS, readOutputSchema, required, toModelText, userCaller, withLinks, type ReadOutput, type ToolDeps } from '../shared';
 
-const listsInput = z.object({
+const listsInput = z.strictObject({
   detail: detailInput,
   refresh: z.boolean().optional().describe('Refresh this page now instead of using the 15-minute list cache.'),
   action: z.enum(['user_lists', 'list']).describe("user_lists: a user's custom lists (default: the signed-in user's). list: the items of one list."),
-  user_id: z.number().int().positive().optional().describe("user_lists: whose lists (numeric Simkl user ID; default: the signed-in user)."),
+  user_id: z.number().int().positive().optional().describe("user_lists: whose lists (numeric Simkl user ID only, ask if unknown; never substitute self for a friend; default: the signed-in user)."),
   list_id: z.number().int().positive().optional().describe('list: the numeric list ID (from user_lists).'),
   sort: z.string().max(30).optional().describe('Sort: updated|created|name|likes|followers|items|popularity (user_lists), or a list sort.'),
   direction: z.enum(['asc', 'desc']).optional(),
@@ -52,12 +52,12 @@ export function listsTool(deps: ToolDeps, show = false) {
   });
 }
 
-const profileInput = z.object({
+const profileInput = z.strictObject({
   detail: detailInput,
   action: z
-    .enum(['settings', 'stats', 'recent_cover'])
-    .describe("settings: the signed-in user's account and profile. stats: watch statistics. recent_cover: image of the title the user watched most recently."),
-  user_id: z.number().int().positive().optional().describe('stats/recent_cover: numeric Simkl user ID (default: the signed-in user).'),
+    .enum(['settings', 'stats', 'recent_cover', 'recent'])
+    .describe("settings: the signed-in user's account and profile. stats: watch statistics. recent: latest title on a public profile. recent_cover: image of the title the user watched most recently."),
+  user_id: z.number().int().positive().optional().describe('stats/recent/recent_cover: numeric Simkl user ID (default: the signed-in user).'),
   image: z.enum(['poster', 'fanart']).optional().describe('recent_cover: image kind (default poster).'),
 });
 
@@ -65,7 +65,7 @@ export function profileTool(deps: ToolDeps) {
   return createTool({
     id: 'simkl_get_profile',
     title: 'Get Simkl profile',
-    description: "The signed-in user's Simkl profile and account (settings), watch statistics (stats), or recent-watch cover image (recent_cover).",
+    description: "Use settings only for the signed-in user. Public profiles support stats, recent (latest title, not full history) and recent_cover. For friends ask for their numeric Simkl user_id or extract it from their profile URL. Username lookup, following feeds and friend history are unsupported. Never substitute your own data.",
     inputSchema: profileInput,
     outputSchema: readOutputSchema,
     mcp: { annotations: { ...READ_ANNOTATIONS, title: 'Get Simkl profile' } },
@@ -74,6 +74,7 @@ export function profileTool(deps: ToolDeps) {
       recordQuery(context?.tracingContext?.currentSpan, input);
       return readResult(deps, input.detail, async () => {
         const user = await userCaller(deps, context);
+        if (input.action === 'settings' && input.user_id !== undefined) throw new Error('Settings are only available for the signed-in account. Use stats or recent for public profiles.');
         const userId = input.user_id ?? user.simklUserId;
         if (input.action === 'settings') {
           const body = await user.call('GET /users/settings');
@@ -83,8 +84,16 @@ export function profileTool(deps: ToolDeps) {
           const body = await user.call('GET /users/{user_id}/stats', { params: { user_id: userId } });
           return { action: input.action, heading: `Simkl watch stats of user ${userId}`, results: body, ...(user.quota ? { quota: user.quota } : {}) };
         }
+        if (input.action === 'recent') {
+          const body = await user.call('GET /users/recently-watched-background/{user_id}', { params: { user_id: userId } });
+          if (!isObj(body) || typeof body.title !== 'string' || !body.title.trim())
+            return { action: input.action, heading: `No recent title available for user ${userId}`, results: null };
+          const url = typeof body.url === 'string' && /^https:\/\/simkl\.com\/(movies|tv|anime)\/\d+(?:\/|$)/.test(body.url) ? body.url : undefined;
+          return { action: input.action, heading: `Latest title for user ${userId} (not a viewing history)`,
+            results: { id: body.id, title: body.title, poster: body.poster, fanart: body.fanart, simkl_url: url } };
+        }
         const res = await user.call<RedirectResult>('GET /users/recently-watched-background/{user_id}', {
-          params: { user_id: userId, image: input.image },
+          params: { user_id: userId, image: input.image ?? 'poster' },
         });
         const url = res.location ? new URL(res.location, SIMKL_WEB_BASE).toString() : null;
         return {

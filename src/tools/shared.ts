@@ -175,6 +175,7 @@ function itemLine(x: unknown): string {
   if (x.status) parts.push(clean(x.status, 20));
   if (typeof x.user_rating === 'number') parts.push(`rated ${x.user_rating}/10`);
   if (x.watched_at) parts.push(clean(x.watched_at, 32));
+  else if (x.last_watched_at) parts.push(`last watched ${clean(x.last_watched_at, 32)}`);
   if (x.date) parts.push(clean(x.date, 30));
   const id = idOf(x);
   if (id !== undefined && id !== null) parts.push(`simkl id ${clean(id, 20)}`);
@@ -312,6 +313,7 @@ function objectLines(x: Json): string[] {
 /** Concise text for the model: heading, one line per item (with its simkl_url), pagination and freshness notes. */
 function summarize(out: ReadOutput): string {
   const lines: string[] = [out.heading ?? `simkl ${out.action}`];
+  if (Array.isArray(out.unmatched_ids) && out.unmatched_ids.length) lines.push(`No matching records for IDs: ${out.unmatched_ids.join(', ')}`);
   const r = out.results;
   if (Array.isArray(r)) lines.push(...listLines(r));
   else if (isObj(r) && Array.isArray(r.lists)) {
@@ -338,5 +340,5 @@ export const toModelText = (out: unknown) => ({ type: 'text', value: summarize(o
 export const refreshInput = z
   .boolean()
   .optional()
-  .describe('Check Simkl for library changes now instead of using library data synced in the last 15 minutes.');
+  .describe('Omit for ordinary reads, including today and after a write. Only set true for an explicit recheck; writes invalidate the 15-minute cache.');
 export const syncedAt = (ms: number) => (ms > 0 ? { synced_at: new Date(ms).toISOString() } : {});

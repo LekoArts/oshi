@@ -334,6 +334,12 @@ describe('SimklClient error handling', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('treats a premium refusal as terminal, not an authentication failure', async () => {
+    const { c, calls } = client(() => json(403, { error: 'premium_only' }));
+    await expect(c.request('POST /lists', { accessToken: TOKEN, body: { name: 'Test' } })).rejects.toThrow(/PRO or VIP.*Do not retry/);
+    expect(calls).toHaveLength(1);
+  });
+
   it('401 → SimklAuthError, no retry', async () => {
     const { c, calls } = client(() => json(401, { error: 'invalid_token' }));
     await expect(drive(c.request('GET /users/settings', { accessToken: TOKEN }))).rejects.toBeInstanceOf(SimklAuthError);

@@ -16,7 +16,15 @@ export function recordQuery(span: AnySpan | undefined, input: Record<string, unk
   metrics.fullDetail = Number(input.detail === 'full');
   metrics.dateFilter = Number(!!(input.from || input.period || input.year));
   metrics.libraryFilter = Number(input.only_my_library === true);
-  metrics.idFilter = Number(input.id !== undefined);
+  metrics.idFilter = Number(input.id !== undefined || Array.isArray(input.ids));
+  metrics.titleCount = Array.isArray(input.ids) ? input.ids.length : Number(input.id !== undefined);
+  metrics.nextEpisode = Number(input.next_episode === true);
+  metrics.targetProfile = Number(input.user_id !== undefined);
+  metrics.explicitPage = Number(input.page !== undefined || input.limit !== undefined);
+  for (const [field, values] of Object.entries({ type: ['tv', 'movies', 'movie', 'anime', 'all'], status: ['watching', 'plantowatch', 'hold', 'completed', 'dropped'] })) {
+    const value = input[field];
+    if (typeof value === 'string' && values.includes(value)) metrics[`${field}_${value}`] = 1;
+  }
   metrics.combined = Number(input.type === 'all');
   counts.set(span, metrics);
 }
@@ -52,13 +60,21 @@ export const operationalSpans: SpanOutputProcessor = {
     if (object(output)) {
       span.metadata.responseBytes = Buffer.byteLength(JSON.stringify(output));
       if (output.resultType === 'input_required') span.metadata.confirmation = 'requested';
-      if (output.isError) span.metadata.outcome = 'error';
+      if (output.isError) {
+        const first = Array.isArray(output.content) ? output.content[0] : undefined;
+        const text = object(first) ? first.text : undefined;
+        span.metadata.outcome = targets.has(target) && text === `Tool '${target}' was declined` ? 'declined'
+          : targets.has(target) && text === `Tool '${target}' was cancelled` ? 'cancelled' : 'error';
+      }
       const data = output.structuredContent;
       if (object(data)) {
         // Only successful tool outputs contain schema-validated action names.
         if (typeof data.action === 'string' && /^[a-z_]{1,32}$/.test(data.action)) span.metadata.action = data.action;
-        if (['applied', 'partial', 'cancelled'].includes(String(data.status))) span.metadata.outcome = data.status;
+        if (['applied', 'partial', 'cancelled', 'unchanged'].includes(String(data.status))) span.metadata.outcome = data.status;
         if (data.confirmation === 'server' || data.confirmation === 'none') span.metadata.confirmation = data.confirmation;
+        if (data.overview === true) span.metadata.overview = true;
+        if (typeof data.stale === 'boolean') span.metadata.stale = data.stale;
+        if (typeof data.next_page === 'number') span.metadata.hasNextPage = true;
         const results = data.results;
         const items = object(results) ? results.items ?? results.lists ?? results : results;
         if ('results' in data) span.metadata.resultCount = Array.isArray(items) ? items.length : items == null ? 0 : 1;

@@ -45,19 +45,27 @@ describe('confirmed-write server: round 1', () => {
     expect(message).toMatch(/Titles already in your library move to Plan to Watch\./);
   });
 
-  it('previews destructive consequences and caps the list at 10 titles', async () => {
+  it('never opens or applies a removal with hidden, mixed or empty scope', async () => {
     const h = await setup();
-    let message = '';
-    const c = await connect(h.instances[0]!, 'simkl-write', { answer: m => ((message = m), { action: 'accept', content: { confirm: false } }) });
-    const items = Array.from({ length: 12 }, (_, i) => ({ type: 'movie', ids: { simkl: 1000 + i }, title: `Film ${i}`, year: 2000 }));
-    await c.call('simkl_update_library', { action: 'remove_history', items });
-    expect(message).toMatch(/12 movies/);
-    expect(message).toMatch(/title not verified \[simkl 1000\]/);
-    expect(message).not.toMatch(/Film 0/);
-    expect(message).toMatch(/… and 2 more/);
-    expect(message).toMatch(/also deletes its rating/);
-    expect(message).toMatch(/cannot be undone/);
-    expect(message).not.toMatch(/simkl 1011/);
+    let prompts = 0;
+    const c = await connect(h.instances[0]!, 'simkl-write', { answer: () => { prompts++; return ACCEPT; } });
+    const show = { type: 'show', ids: { simkl: 17465 } };
+    const episodes = Array.from({ length: 150 }, (_, number) => ({ number }));
+    for (const items of [
+      Array.from({ length: 11 }, (_, i) => ({ type: 'movie', ids: { simkl: 1000 + i } })),
+      [MOVIE, { ...show, seasons: [{ number: 1 }] }],
+      [{ ...show, episodes: [2] }],
+      [{ ...show, rewatch_id: 1 }],
+      [{ ...show, seasons: [{ number: 1, episdoes: [2] }] }],
+      [{ ...show, seasons: [] }],
+      [{ ...show, seasons: [{ number: 1, episodes: [] }] }],
+      [{ ...show, seasons: [{ number: 1, episodes }] }],
+    ]) {
+      const result = await attempt(c.call('simkl_update_library', { action: 'remove_history', items }));
+      expect(result.text).toMatch(/validation failed|Split |separately/i);
+    }
+    expect(prompts).toBe(0);
+    expect(h.writes()).toEqual([]);
   });
 
   it('never shows a caller-supplied title as the target; unresolvable items are marked unverified', async () => {
@@ -313,11 +321,11 @@ describe('single use', () => {
 });
 
 describe('batching and outcomes', () => {
-  it('a confirmed 120-item change sends one request per 50-item chunk, and each chunk succeeds or fails on its own', async () => {
+  it('an unconfirmed 120-item change sends one request per 50-item chunk, and each chunk succeeds or fails on its own', async () => {
     const h = await setup();
     let n = 0;
     h.route({ 'POST /sync/add-to-list': () => (++n === 2 ? json(422, { error: 'bad' }) : json(201, {})) });
-    const c = await connect(h.instances[0]!, 'simkl-write', { answer: () => ACCEPT });
+    const c = await connect(h.instances[0]!, 'simkl-write-unconfirmed');
     const items = Array.from({ length: 120 }, (_, i) => ({ type: 'movie', ids: { simkl: 5000 + i }, title: `T${i}`, year: 2001 }));
     const out = (await c.call('simkl_update_library', { action: 'add_to_list', to: 'dropped', items })) as {
       status: string;
@@ -507,4 +515,33 @@ it('rejects a directory approval when a different cached page reveals a rename',
   expect(c.messages[0]).toContain('Delete “Mine”?');
   expect(result.text).toContain('expired');
   expect(h.writes()).toEqual([]);
+});
+
+it('skips a known duplicate before confirmation but never relies on a dirty snapshot', async () => {
+  const h = await setup();
+  await h.db.execute({ sql: "INSERT INTO library_sync (simkl_user_id, activities_json, synced_at, version) VALUES (?, '{}', ?, 1)", args: [USER, Date.now()] });
+  await h.db.execute({ sql: "INSERT INTO library_items (simkl_user_id, type, simkl_id, status, data_json) VALUES (?, 'movies', ?, 'plantowatch', '{}')", args: [USER, MOVIE.ids.simkl] });
+  let prompts = 0;
+  const c = await connect(h.instances[0]!, 'simkl-write', { answer: () => { prompts++; return ACCEPT; } });
+  expect(JSON.stringify(await c.call('simkl_update_library', ADD))).toContain('Already in');
+  expect(prompts).toBe(0);
+  expect(h.writes()).toEqual([]);
+  await h.instances[0]!.deps.library.invalidate(USER);
+  await c.call('simkl_update_library', ADD);
+  expect(prompts).toBe(1);
+});
+
+it('reports full and partial date refusals on 201 without counting echoed statuses twice', async () => {
+  const h = await setup();
+  const c = await connect(h.instances[0]!, 'simkl-write-unconfirmed');
+  const item = { ...MOVIE, watched_at: '2020-03-01T10:00:00Z' };
+  const errors = [{ error: { code: 'not_completed' } }];
+  const op = 'POST /sync/history/edit-dates';
+  h.route({ [op]: () => json(201, { updated: { movies: 0, statuses: [] }, errors }) });
+  const denied = await attempt(c.call('simkl_update_library', { action: 'edit_history_dates', items: [item] }));
+  expect(denied.text).toContain('not_completed');
+  h.route({ [op]: () => json(201, { updated: { movies: 1, statuses: [{ request: item }] }, errors }) });
+  const partial = await c.call('simkl_update_library', { action: 'edit_history_dates', items: [item, { ...item, ids: { simkl: 2 } }] });
+  expect(JSON.stringify(partial)).toMatch(/updated: 1/);
+  expect(JSON.stringify(partial)).toContain('not_completed');
 });

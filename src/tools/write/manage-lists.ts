@@ -29,7 +29,7 @@ function listFields(input: ManageListsInput) {
 function manageListsPlan(input: ManageListsInput): WritePlan {
   switch (input.action) {
     case 'create': {
-      const name = required(input.name, 'name', input.action);
+      required(input.name, 'name', input.action);
       const fields = listFields(input);
       return {
         call: { key: 'POST /lists', body: fields },
@@ -96,6 +96,7 @@ export function manageListsTool(deps: ToolDeps, opts: WriteOptions) {
     title: 'Manage Simkl lists',
     description:
       'Create, change and delete the signed-in user\'s Simkl custom lists and favorites. ' +
+      'Do not retry premium_only refusals. Check known membership before adding; skip existing entries. ' +
       'Use Simkl’s returned counts. Do not fetch again to verify success unless the user asks or the outcome is uncertain. ' +
       (opts.approvals ? 'The user confirms each change in a form before anything is sent to Simkl.' : 'Changes are applied immediately.'),
     inputSchema: manageListsInput,

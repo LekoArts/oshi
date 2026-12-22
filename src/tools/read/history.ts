@@ -5,7 +5,7 @@ import { simklUrl } from '../../simkl/links';
 import { isObj, paginate, READ_ANNOTATIONS, readOutputSchema, readResult, refreshInput, syncedAt, toModelText, userCaller, type Json, type ToolDeps } from '../shared';
 import { localDay, shiftDay, timezone } from './dates';
 
-const inputSchema = z.object({
+const inputSchema = z.strictObject({
   timezone: timezone.describe('User’s IANA timezone. Ask if unknown; do not assume UTC.'),
   period: z.enum(['today', 'yesterday', 'last_7_days', 'last_month', 'all']).optional().describe('Defaults to today. For exact dates use from/to instead.'),
   from: z.iso.date().optional(),

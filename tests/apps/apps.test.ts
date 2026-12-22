@@ -70,7 +70,9 @@ describe('MCP Apps', () => {
         expect(content?.mimeType).toBe('text/html;profile=mcp-app');
         expect(content?.text).toContain('<meta http-equiv="Content-Security-Policy"');
       }
-      for (const t of tools) if (!(t.name in LINKS)) expect(t._meta?.ui?.resourceUri, t.name).toBeUndefined();
+      for (const name of ['simkl_get_library', 'simkl_get_watch_history', 'simkl_discover', 'simkl_get_item', 'simkl_calendar', 'simkl_get_lists'])
+        expect(tools.some(t => t.name === name), name).toBe(true);
+      for (const t of tools) if (!(t.name in LINKS)) expect(t._meta?.ui, t.name).toBeUndefined();
     });
   }
 

@@ -308,6 +308,29 @@ describe('library sync', () => {
     expect((await sync.items(USER, { type: 'movies' }))[0].user_rating).toBe(7);
   });
 
+  it('matches cold membership after rating a planned movie and clearing its rating', async () => {
+    const t = await setup();
+    const { sync, request } = await seed(t);
+    t.route({
+      'GET /sync/activities': acts({ all: 'A2', movies: { rated_at: 'T1' } }),
+      'GET /sync/ratings/movies?date_from=A1': { movies: [movie(10, 'completed', { user_rating: 9 })] },
+    });
+    await sync.sync(USER, request);
+    expect(await sync.items(USER, { type: 'movies' })).toMatchObject([{ status: 'completed', user_rating: 9 }]);
+    t.clock.t += FRESH_MS;
+    const final = acts({ all: 'A3', movies: { rated_at: 'T2' } });
+    t.route({
+      'GET /sync/activities': final,
+      'GET /sync/ratings/movies?date_from=A2': { movies: [{ movie: movie(10).movie, user_rating: null }] },
+    });
+    await sync.sync(USER, request);
+    const fresh = await setup();
+    const cold = fresh.make(fresh.dbs[0]);
+    fresh.route({ ...initialRoutes(final), 'GET /sync/all-items/movies': { movies: [movie(10, 'completed', { user_rating: null })] } });
+    await cold.sync.sync(USER, cold.request);
+    expect(await sync.items(USER)).toEqual(await cold.sync.items(USER));
+  });
+
   it('ratings rows are merged as full entries; several types use one untyped ratings call', async () => {
     const t = await setup();
     const { sync, request } = await seed(t);

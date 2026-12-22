@@ -18,7 +18,7 @@ const calendarInput = z.object({
   year: z.number().int().min(2024).optional().describe('With month: a whole calendar month instead of the rolling window.'),
   month: z.number().int().min(1).max(12).optional().describe('With year: a whole calendar month instead of the rolling window.'),
   only_my_library: z.boolean().optional().describe("Keep only titles in the signed-in user's Simkl library."),
-  refresh: refreshInput.describe('only_my_library: check Simkl for library changes now instead of using data synced in the last 15 minutes.'),
+  refresh: refreshInput.describe('Only for explicit rechecks of library membership. Omit for ordinary questions.'),
   page: z.number().int().min(1).optional().describe('Page number (from next_page).'),
   limit: z.number().int().min(1).max(100).optional().describe('Entries per page (default 50).'),
 });
@@ -68,7 +68,7 @@ export function calendarTool(deps: ToolDeps, show = false) {
     title: show ? 'Show Simkl calendar' : 'Check release dates',
     description: show ? 'Open the interactive calendar only when explicitly requested. Never use for research or ordinary questions.' :
       'Upcoming TV and anime episodes and movie releases from the Simkl calendar: the rolling window from now (already aired entries are left out), or a whole given month. ' +
-      'For broad questions call once with type all, omitting page and limit. Large public results give counts and examples. ' +
+      'For broad questions call once with type all, omitting page and limit. Public results over 15 entries give counts and examples, including for one category. Do not fetch more for an overview. ' +
       'Use page 1 and follow next_page only for explicit complete listings. Use only_my_library only when asked about tracked titles, never alongside a general lookup.',
     inputSchema: calendarInput,
     outputSchema: readOutputSchema,
@@ -132,7 +132,7 @@ export function calendarTool(deps: ToolDeps, show = false) {
         };
         entries.sort((a, b) => dateKey(a.date).localeCompare(dateKey(b.date)) || Date.parse(String(a.date)) - Date.parse(String(b.date)));
         const when = from ? `${from} to ${to} (${zone})` : input.year ? `${input.year}-${String(input.month).padStart(2, '0')}` : 'coming up';
-        if (!show && !synced && input.type === 'all' && !input.page && !input.limit && input.detail !== 'full' && entries.length > 50) {
+        if (!show && !synced && !input.page && !input.limit && input.detail !== 'full' && entries.length > 15) {
           const counts = { tv: 0, anime: 0, movies: 0 };
           const results = entries.filter(entry => {
             const type = entry.media_type;
@@ -142,7 +142,7 @@ export function calendarTool(deps: ToolDeps, show = false) {
           });
           return {
             action: 'calendar', timezone: zone, total: entries.length, counts, results, overview: true,
-            heading: `Simkl releases, ${when}: ${entries.length} entries (${counts.tv} TV, ${counts.anime} anime, ${counts.movies} movies). First five per category at most, not a complete list.`,
+            heading: `Simkl releases, ${when}: ${entries.length} entries (${input.type === 'all' ? `${counts.tv} TV, ${counts.anime} anime, ${counts.movies} movies` : input.type}). First five per category at most, not a complete list.`,
           };
         }
         const p = paginate(entries, input.page ?? 1, input.limit ?? 50);

@@ -29,7 +29,7 @@ const WATCHED_STATUS = {
   read: 'watched_status: not available on this read-only connection (Simkl answers it only for write sign-ins); use items instead. ',
 };
 
-const libraryInputFor = (writeConnection: boolean) => z.object({
+const libraryInputFor = (writeConnection: boolean) => z.strictObject({
   detail: detailInput,
   action: z
     .enum(['items', 'activities', 'ratings', 'playback', 'watched_status', 'community_ratings'])
@@ -39,6 +39,7 @@ const libraryInputFor = (writeConnection: boolean) => z.object({
         WATCHED_STATUS[writeConnection ? 'write' : 'read'] +
         'community_ratings: Simkl ratings for the titles in a part of the library.',
     ),
+  ids: z.array(z.number().int().positive()).min(1).max(50).optional().describe('items: check up to 50 Simkl IDs together for membership, status, personal rating, progress and latest watch. Do not combine with id.'),
   id: z.number().int().positive().optional().describe('items: look up one Simkl ID instead of paging through the library.'),
   type: MEDIA.optional().describe('items/ratings/community_ratings: media type (default: all types).'),
   status: STATUS.optional().describe('items: only this list. community_ratings: which list to rate (default all).'),
@@ -51,7 +52,7 @@ const libraryInputFor = (writeConnection: boolean) => z.object({
   playback_type: z.enum(['episodes', 'movies']).optional().describe('playback: only episodes or only movies.'),
   items: z.array(lookupItem).min(1).max(100).optional().describe('watched_status: titles or episodes to check.'),
   fields: z.string().max(100).optional().describe('community_ratings: comma-separated extra fields, e.g. "rank,simkl".'),
-  refresh: refreshInput.describe('items: check Simkl for changes now instead of using library data synced in the last 15 minutes.'),
+  refresh: refreshInput,
   page: z.number().int().min(1).optional().describe('items: page number (from next_page).'),
   limit: z.number().int().min(1).max(200).optional().describe('items: entries per page (default 50).'),
 });
@@ -68,7 +69,7 @@ export function libraryTool(deps: ToolDeps, writeConnection = true, show = false
     description: show ? 'Open the interactive library board only when explicitly requested. Never use for research or ordinary questions.' :
       "Read the signed-in user's Simkl library: tracked items by list, recent activity, the user's ratings, paused playback, " +
       (writeConnection ? 'watched status of specific titles only on explicit request, ' : '') +
-      'and community ratings. Use simkl_get_watch_history instead for viewing dates. Results include each title’s simkl_url.',
+      'and community ratings. Use items with ids once for personal status and ratings, not a second ratings or watched_status lookup. Never open a board for research. Use simkl_get_watch_history instead for viewing dates. Results include each title’s simkl_url.',
     inputSchema: show ? libraryInputFor(writeConnection).pick({ id: true, type: true, status: true, refresh: true, page: true, limit: true, detail: true }).extend({ action: z.literal('items').default('items') }) : libraryInputFor(writeConnection),
     outputSchema: readOutputSchema,
     mcp: { annotations: { ...READ_ANNOTATIONS, title: show ? 'Show Simkl library board' : 'Check library records' }, _meta: show ? { ui: { resourceUri: LIBRARY_BOARD_URI } } : undefined },
@@ -86,16 +87,19 @@ export function libraryTool(deps: ToolDeps, writeConnection = true, show = false
           stale: false,
           ...(user.quota ? { quota: user.quota } : {}),
         });
+        const ids = 'ids' in input ? input.ids : undefined;
+        if (ids && (a !== 'items' || input.id)) throw new Error('Use ids only with items, without id.');
         switch (a) {
           case 'items': {
             const synced = await deps.library.sync(user.simklUserId, user.call, { tracingContext: context?.tracingContext, maxAgeMs: input.refresh ? 0 : undefined });
-            const rows = await deps.library.items(user.simklUserId, { type: input.type ? LIB[input.type] : undefined, status: input.status, id: input.id });
+            const rows = await deps.library.items(user.simklUserId, { type: input.type ? LIB[input.type] : undefined, status: input.status, id: input.id, ids });
             const p = paginate(rows, input.page ?? 1, input.limit ?? 50);
             const linked = p.page.map(r => withLinks({ ...r.item, library_type: r.type }, SECTION[r.type]));
             const missing = linked.reduce((n, l) => n + (l.missing_links ?? 0), 0);
             return {
               action: a,
               heading: `Your Simkl library${input.status ? ` — ${input.status}` : ''}${input.type ? ` (${input.type})` : ''}: ${rows.length} item${rows.length === 1 ? '' : 's'}`,
+              ...(ids ? { unmatched_ids: ids.filter(id => !rows.some(r => r.simkl_id === id)) } : {}),
               results: linked.map(l => l.results),
               next_page: p.next_page,
               stale: synced.stale,
@@ -107,6 +111,18 @@ export function libraryTool(deps: ToolDeps, writeConnection = true, show = false
           case 'activities':
             return direct('Your Simkl library activity timestamps', { results: await user.call('GET /sync/activities') });
           case 'ratings': {
+            const fresh = !input.refresh && !input.date_from && input.detail !== 'full' && await deps.library.freshAt(user.simklUserId);
+            if (fresh) {
+              const rows = await deps.library.items(user.simklUserId, { type: input.type ? LIB[input.type] : undefined });
+              const buckets = input.rating?.split(',').map(Number);
+              const rated: Record<string, unknown[]> = {};
+              for (const row of rows) {
+                if (!row.user_rating || (buckets && !buckets.includes(row.user_rating))) continue;
+                const { movie, show, anime, user_rating, user_rated_at, status } = row.item;
+                (rated[row.type] ??= []).push(withLinks({ movie, show, anime, user_rating, user_rated_at, status }, SECTION[row.type]).results);
+              }
+              return { ...direct('Your Simkl ratings', { results: rated }), ...syncedAt(fresh) };
+            }
             // The type segment is required before a rating segment, and omitting the rating returns unrated rows too,
             // so every rating is requested unless a date_from delta (which must omit it to report removals) is asked for.
             const rating = input.rating ?? (input.date_from ? undefined : ALL_RATINGS);
