@@ -8,6 +8,7 @@ import {
   isObj,
   nextPageFromHeaders,
   paginate,
+  schedulePage,
   userCaller,
   READ_ANNOTATIONS,
   readOutputSchema,
@@ -26,7 +27,7 @@ const discoverInput = z.object({
     .enum(['trending', 'dvd', 'best', 'premieres', 'airing', 'genres', 'changes'])
     .describe(
       'trending: what is trending on Simkl today/this week/this month. dvd: latest DVD/digital releases. ' +
-        'best: all-time or periodic best tv/anime. premieres: new or upcoming tv/anime premieres. airing: tv/anime airing on a date. ' +
+        'best: all-time or periodic best tv/anime. premieres: new or upcoming tv/anime premieres. airing: single-day rankings by popularity or rank. For ordinary schedules use simkl_calendar. ' +
         'genres: browse by genre, country, network, year. changes: IDs of catalog items changed since a date.',
     ),
   type: z.enum(['movies', 'tv', 'anime']).optional().describe('Media type. trending: optional filter; best/premieres/airing: tv or anime (default tv); genres: required.'),
@@ -64,7 +65,7 @@ export function discoverTool(deps: ToolDeps) {
     id: 'simkl_discover',
     title: 'Discover on Simkl',
     description:
-      'Browse Simkl catalog lists: trending, DVD releases, best-of, premieres, airing today, genre/country/network browsing, and catalog changes. ' +
+      'Browse Simkl catalog lists: trending, DVD releases, best-of, premieres, ranked airings, genre/country/network browsing, and catalog changes. For what airs tomorrow use simkl_calendar. For an airing overview omit page and limit; for first N then next N use limit N and pages 1 then 2. ' +
       'Use compact detail for titles and links. Return these results directly. Do not check library, ratings or watched status unless the user explicitly requests personalization or exclusions.',
     inputSchema: discoverInput,
     outputSchema: readOutputSchema,
@@ -113,10 +114,16 @@ export function discoverTool(deps: ToolDeps) {
           }
           case 'airing': {
             const t = showType(input.type);
-            const params = { date: input.date, sort: input.sort };
+            const day = input.date ?? 'today';
+            if (day !== 'today' && day !== 'tomorrow' && !z.iso.date().safeParse(day).success)
+              throw new Error('Use YYYY-MM-DD, today or tomorrow for airing dates.');
+            const params = { date: day.split('-').reverse().join('-'), sort: input.sort ?? 'time' };
             const body = t === 'tv' ? await call('GET /tv/airing', { params }) : await call('GET /anime/airing', { params });
-            const p = paginate(Array.isArray(body) ? body : [], page, limit);
-            return { action: a, heading: `${t} airing ${input.date ?? 'today'} on Simkl`, ...withLinks(p.page, t), next_page: p.next_page };
+            const p = schedulePage(Array.isArray(body) ? body : [], input, () => t);
+            const heading = `${t} airing ${input.date ?? 'today'} on Simkl`;
+            const linked = withLinks(p.page, t);
+            if (p.overview) return { action: a, heading: `${heading}: first five of ${p.total}, not a complete list.`, ...linked, overview: true, counts: p.counts, total: p.total };
+            return { action: a, heading, ...linked, next_page: p.next_page };
           }
           case 'genres': {
             const t = required(input.type, 'type', a);

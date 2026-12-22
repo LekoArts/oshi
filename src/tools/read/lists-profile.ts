@@ -2,7 +2,6 @@ import { recordQuery } from '../../server/metrics';
 import { CUSTOM_LIST_URI } from '../../apps/resources';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
-import type { RedirectResult } from '../../simkl/client';
 import { SIMKL_WEB_BASE } from '../../simkl/client';
 import { isObj, syncedAt, readResult, detailInput, nextPageFromBody, READ_ANNOTATIONS, readOutputSchema, required, toModelText, userCaller, withLinks, type ReadOutput, type ToolDeps } from '../shared';
 
@@ -56,7 +55,7 @@ const profileInput = z.strictObject({
   detail: detailInput,
   action: z
     .enum(['settings', 'stats', 'recent_cover', 'recent'])
-    .describe("settings: the signed-in user's account and profile. stats: watch statistics. recent: latest title on a public profile. recent_cover: image of the title the user watched most recently."),
+    .describe("settings: the signed-in user's account and profile. stats: watch statistics. recent: latest title on a public profile. recent_cover: only for an explicit image request; include the returned title with the image."),
   user_id: z.number().int().positive().optional().describe('stats/recent/recent_cover: numeric Simkl user ID (default: the signed-in user).'),
   image: z.enum(['poster', 'fanart']).optional().describe('recent_cover: image kind (default poster).'),
 });
@@ -84,22 +83,20 @@ export function profileTool(deps: ToolDeps) {
           const body = await user.call('GET /users/{user_id}/stats', { params: { user_id: userId } });
           return { action: input.action, heading: `Simkl watch stats of user ${userId}`, results: body, ...(user.quota ? { quota: user.quota } : {}) };
         }
-        if (input.action === 'recent') {
-          const body = await user.call('GET /users/recently-watched-background/{user_id}', { params: { user_id: userId } });
-          if (!isObj(body) || typeof body.title !== 'string' || !body.title.trim())
-            return { action: input.action, heading: `No recent title available for user ${userId}`, results: null };
-          const url = typeof body.url === 'string' && /^https:\/\/simkl\.com\/(movies|tv|anime)\/\d+(?:\/|$)/.test(body.url) ? body.url : undefined;
-          return { action: input.action, heading: `Latest title for user ${userId} (not a viewing history)`,
-            results: { id: body.id, title: body.title, poster: body.poster, fanart: body.fanart, simkl_url: url } };
-        }
-        const res = await user.call<RedirectResult>('GET /users/recently-watched-background/{user_id}', {
-          params: { user_id: userId, image: input.image ?? 'poster' },
-        });
-        const url = res.location ? new URL(res.location, SIMKL_WEB_BASE).toString() : null;
+        // Simkl's JSON response supplies both image keys and the title in one request.
+        const body = await user.call('GET /users/recently-watched-background/{user_id}', { params: { user_id: userId } });
+        if (!isObj(body) || typeof body.title !== 'string' || !body.title.trim())
+          return { action: input.action, heading: `No recent title available for user ${userId}`, results: null };
+        const url = typeof body.url === 'string' && /^https:\/\/simkl\.com\/(movies|tv|anime)\/\d+(?:\/|$)/.test(body.url) ? body.url : undefined;
+        const image = input.image ?? 'poster';
+        const key = body[image];
+        const imageUrl = typeof key === 'string' && /^(?:[\w-]+\/)*[\w-]+$/.test(key)
+          ? `https://simkl.net/${image === 'poster' ? 'posters' : 'fanart'}/${key}_0.jpg` : undefined;
         return {
           action: input.action,
-          heading: url ? `Recently watched cover of user ${userId}: ${url}` : `User ${userId} has no recent cover`,
-          results: url ? { image_url: url, profile_url: `${SIMKL_WEB_BASE}/${userId}/` } : null,
+          heading: `Latest title for user ${userId} (not a viewing history)`,
+          results: { id: body.id, title: body.title, poster: body.poster, fanart: body.fanart, simkl_url: url,
+            ...(input.action === 'recent_cover' ? { image_url: imageUrl, profile_url: `${SIMKL_WEB_BASE}/${userId}/` } : {}) },
         };
       });
     },

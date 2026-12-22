@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { fetchCalendar } from '../../simkl/cdn';
 import type { LibraryType, SyncResult } from '../../simkl/library-sync';
 import { simklUrl, toSimklId, type Section } from '../../simkl/links';
-import { readResult, detailInput, isObj, paginate, principalOf, READ_ANNOTATIONS, readOutputSchema, refreshInput, syncedAt, toModelText, userCaller, withLinks, type Json, type ReadOutput, type ToolDeps } from '../shared';
+import { readResult, detailInput, isObj, schedulePage, principalOf, READ_ANNOTATIONS, readOutputSchema, refreshInput, syncedAt, toModelText, userCaller, withLinks, type Json, type ReadOutput, type ToolDeps } from '../shared';
 
 const calendarInput = z.object({
   detail: detailInput,
@@ -69,7 +69,7 @@ export function calendarTool(deps: ToolDeps, show = false) {
     description: show ? 'Open the interactive calendar only when explicitly requested. Never use for research or ordinary questions.' :
       'Upcoming TV and anime episodes and movie releases from the Simkl calendar: the rolling window from now (already aired entries are left out), or a whole given month. ' +
       'For broad questions call once with type all, omitting page and limit. Public results over 15 entries give counts and examples, including for one category. Do not fetch more for an overview. ' +
-      'Use page 1 and follow next_page only for explicit complete listings. Use only_my_library only when asked about tracked titles, never alongside a general lookup.',
+      'For what airs tomorrow use from and to set to that day. For first N then next N keep the same filters and limit N, use page 1 then next_page. For complete listings follow next_page. Use only_my_library only when asked about tracked titles, never alongside a general lookup.',
     inputSchema: calendarInput,
     outputSchema: readOutputSchema,
     mcp: { annotations: { ...READ_ANNOTATIONS, title: show ? 'Show Simkl calendar' : 'Check release dates' }, _meta: show ? { ui: { resourceUri: CALENDAR_URI } } : undefined },
@@ -132,20 +132,14 @@ export function calendarTool(deps: ToolDeps, show = false) {
         };
         entries.sort((a, b) => dateKey(a.date).localeCompare(dateKey(b.date)) || Date.parse(String(a.date)) - Date.parse(String(b.date)));
         const when = from ? `${from} to ${to} (${zone})` : input.year ? `${input.year}-${String(input.month).padStart(2, '0')}` : 'coming up';
-        if (!show && !synced && !input.page && !input.limit && input.detail !== 'full' && entries.length > 15) {
-          const counts = { tv: 0, anime: 0, movies: 0 };
-          const results = entries.filter(entry => {
-            const type = entry.media_type;
-            if (type !== 'tv' && type !== 'anime' && type !== 'movies') return false;
-            counts[type]++;
-            return counts[type] <= 5;
-          });
+        const p = schedulePage(entries, input, entry => String(entry.media_type), !show && !synced);
+        if (p.overview) {
+          const { counts, page: results } = p;
           return {
             action: 'calendar', timezone: zone, total: entries.length, counts, results, overview: true,
             heading: `Simkl releases, ${when}: ${entries.length} entries (${input.type === 'all' ? `${counts.tv} TV, ${counts.anime} anime, ${counts.movies} movies` : input.type}). First five per category at most, not a complete list.`,
           };
         }
-        const p = paginate(entries, input.page ?? 1, input.limit ?? 50);
         const results = p.page;
         return {
           action: 'calendar',

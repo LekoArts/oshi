@@ -53,6 +53,17 @@ describe('Simkl request spans', () => {
     expect(ended.find(s => s.name === 'tools/call simkl_calendar')?.metadata).toMatchObject({ upstreamRequests: 1, cdnRequests: 1, cacheHits: 1, cacheMisses: 1, page: 2, forceCheck: 1, dateFilter: 1, idFilter: 1, titleCount: 2, status_plantowatch: 1, type_movies: 1, targetProfile: 1, explicitPage: 1 });
   });
 
+  it('distinguishes a date and limit from an explicit page without storing the date', async () => {
+    const { exporter, ended } = capture();
+    const instance = createObservability([exporter]).getDefaultInstance()!;
+    const root = instance.startSpan({ type: SpanType.MCP_SERVER_REQUEST, name: 'tools/call simkl_discover' });
+    recordQuery(root, { date: 'PRIVATE', limit: 5 });
+    root.end();
+    await instance.shutdown();
+    expect(JSON.stringify(ended)).not.toContain('PRIVATE');
+    expect(ended.find(s => s.name === 'tools/call simkl_discover')?.metadata).toMatchObject({ dateFilter: 1, singleDate: 1, explicitPage: 0, page: 1, requestedLimit: 5 });
+  });
+
   it('records a child span per upstream request with non-secret attributes only', async () => {
     const { exporter, ended } = capture();
     const obs = createObservability([exporter]);

@@ -14,13 +14,15 @@ export function recordQuery(span: AnySpan | undefined, input: Record<string, unk
   metrics.page = typeof input.page === 'number' ? input.page : 1;
   metrics.forceCheck = Number(input.refresh === true);
   metrics.fullDetail = Number(input.detail === 'full');
-  metrics.dateFilter = Number(!!(input.from || input.period || input.year));
+  metrics.dateFilter = Number(!!(input.date || input.date_from || input.from || input.to || input.period || input.year));
+  metrics.singleDate = Number(input.date !== undefined);
   metrics.libraryFilter = Number(input.only_my_library === true);
   metrics.idFilter = Number(input.id !== undefined || Array.isArray(input.ids));
   metrics.titleCount = Array.isArray(input.ids) ? input.ids.length : Number(input.id !== undefined);
   metrics.nextEpisode = Number(input.next_episode === true);
   metrics.targetProfile = Number(input.user_id !== undefined);
-  metrics.explicitPage = Number(input.page !== undefined || input.limit !== undefined);
+  metrics.explicitPage = Number(input.page !== undefined);
+  metrics.requestedLimit = typeof input.limit === 'number' ? input.limit : 0;
   for (const [field, values] of Object.entries({ type: ['tv', 'movies', 'movie', 'anime', 'all'], status: ['watching', 'plantowatch', 'hold', 'completed', 'dropped'] })) {
     const value = input[field];
     if (typeof value === 'string' && values.includes(value)) metrics[`${field}_${value}`] = 1;

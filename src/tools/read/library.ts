@@ -25,7 +25,7 @@ const lookupItem = z
   .describe('An item by any external ID; add season + episode for an episode-level check.');
 
 const WATCHED_STATUS = {
-  write: 'watched_status: whether specific titles or episodes are watched and their list. ',
+  write: 'watched_status: whether specific titles or episodes are watched and their list. For status plus ratings use items with ids instead. ',
   read: 'watched_status: not available on this read-only connection (Simkl answers it only for write sign-ins); use items instead. ',
 };
 
@@ -34,7 +34,7 @@ const libraryInputFor = (writeConnection: boolean) => z.strictObject({
   action: z
     .enum(['items', 'activities', 'ratings', 'playback', 'watched_status', 'community_ratings'])
     .describe(
-      "items: the user's library (watchlist, watching, completed…), kept in sync with Simkl. activities: when each part of the library last changed. " +
+      "items: for “have I watched these and what did I rate them?” send all Simkl IDs together in ids, once. Each result includes status and user_rating (null means unrated). Also lists the library. activities: when each part of the library last changed. " +
         "ratings: the user's own ratings. playback: paused playback positions. " +
         WATCHED_STATUS[writeConnection ? 'write' : 'read'] +
         'community_ratings: Simkl ratings for the titles in a part of the library.',

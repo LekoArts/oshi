@@ -4,6 +4,7 @@ import { headersOf, json } from '../../simkl/helpers';
 import { ACTIVITIES, closeAll, ctx, PRINCIPAL, setup } from './harness';
 import { notYetAired } from '../../../src/tools/read/calendar';
 import { readTools } from '../../../src/server/servers';
+import { toModelText } from '../../../src/tools/shared';
 
 afterEach(closeAll);
 
@@ -386,6 +387,20 @@ it('orders mixed date-only releases and timed episodes by local day before pagin
   expect(out).toMatchObject({ next_page: 2, results: [{ title: 'Episode' }] });
 });
 
+it('answers three watched and unrated titles in one cached call, including text-only output', async () => {
+  const h = await setup();
+  const movies = ['Arrival', 'Ex Machina', 'Annihilation'].map((title, i) => ({
+    movie: { title, ids: { simkl: i + 1 } }, status: 'completed', user_rating: null,
+  }));
+  h.route({ 'GET /sync/all-items/{type}/{status}': c => json(200, c.url.pathname.includes('/movies') ? { movies } : {}) });
+  await exec(h, 'simkl_get_library', { action: 'items' });
+  h.reset();
+  const out = await exec(h, 'simkl_get_library', { action: 'items', ids: [1, 2, 3] });
+  expect(out.results).toHaveLength(3);
+  for (const { movie } of movies) expect(toModelText(out).value).toContain(`${movie.title} · completed · unrated`);
+  expect(h.ops()).toEqual([]);
+});
+
 it('checks several titles together and reuses personal ratings without a second fetch', async () => {
   const h = await setup();
   h.route({ 'GET /sync/all-items/{type}/{status}': c => json(200, c.url.pathname.includes('/movies') ?
@@ -395,6 +410,29 @@ it('checks several titles together and reuses personal ratings without a second 
   const before = h.ops().length;
   expect(await exec(h, 'simkl_get_library', { action: 'ratings', rating: '8' })).toMatchObject({ results: { movies: [{ user_rating: 8 }, { user_rating: 8 }] } });
   expect(h.ops()).toHaveLength(before);
+});
+
+it.each(['tv', 'anime'])('reuses the %s airing feed for bounded summaries and disjoint pages', async type => {
+  const h = await setup();
+  const op = type === 'tv' ? 'GET /tv/airing' : 'GET /anime/airing';
+  const entries = Array.from({ length: 51 }, (_, i) => ({ title: `Title ${i}`, ids: { simkl: i + 1 } }));
+  h.route({ [op]: () => json(200, entries) });
+  const input = { action: 'airing', type, date: '2026-12-23' };
+  const overview = await exec(h, 'simkl_discover', input);
+  expect(overview).toMatchObject({ overview: true, total: 51 });
+  expect(overview.results).toHaveLength(5);
+  for (const page of [1, 2]) {
+    const out = await exec(h, 'simkl_discover', { ...input, page, limit: 5 });
+    expect(out.results).toMatchObject(entries.slice((page - 1) * 5, page * 5));
+    expect(out.next_page).toBe(page + 1);
+  }
+  expect((await exec(h, 'simkl_discover', { ...input, detail: 'full', page: 2 })).results).toHaveLength(1);
+  expect(h.ops()).toEqual([op]);
+  expect(h.stub.calls[0].url.searchParams.get('date')).toBe('23-12-2026');
+  await expect(exec(h, 'simkl_discover', { ...input, date: '2026-02-30' })).rejects.toThrow(/YYYY-MM-DD/);
+  await exec(h, 'simkl_discover', { ...input, date: '2026-12-24' });
+  await exec(h, 'simkl_discover', { ...input, sort: 'rank' });
+  expect(h.ops()).toEqual([op, op, op]);
 });
 
 it('bounds single-category calendar overviews and preserves explicit pages', async () => {
@@ -418,18 +456,20 @@ it('finds the next scheduled episode without downloading title details', async (
   expect(h.ops()).toEqual(['GET /tv/episodes/{id}']);
 });
 
-it('separates recent title JSON from image redirects and never substitutes self for a username', async () => {
+it('returns the title with either image in a single JSON request and never substitutes self for a username', async () => {
   const h = await setup();
-  h.route({ 'GET /users/recently-watched-background/{user_id}': c => c.url.searchParams.has('image') ?
-    new Response(null, { status: 302, headers: { location: 'https://simkl.in/posters/1.jpg' } }) :
-    json(200, { id: 1, title: 'Film', url: 'https://simkl.com/movies/1/film' }) });
   const out = await exec(h, 'simkl_get_profile', { action: 'recent', user_id: 123 });
-  expect(out.results).toMatchObject({ title: 'Film', simkl_url: 'https://simkl.com/movies/1/film' });
-  expect(h.stub.calls[0]?.url.pathname).toMatch(/\/123$/);
-  expect((await exec(h, 'simkl_get_profile', { action: 'recent_cover', user_id: 123 })).results).toMatchObject({ image_url: 'https://simkl.in/posters/1.jpg' });
-  expect(h.stub.calls[1]?.url.searchParams.get('image')).toBe('poster');
+  expect(out.results).toMatchObject({ title: 'Film', simkl_url: 'https://simkl.com/movies/123/film' });
+  for (const [image, path] of [['poster', 'posters/12/123'], ['fanart', 'fanart/12/banner']]) {
+    const cover = await exec(h, 'simkl_get_profile', { action: 'recent_cover', user_id: 123, image });
+    expect(cover.results).toMatchObject({ title: 'Film', image_url: `https://simkl.net/${path}_0.jpg` });
+  }
+  for (const c of h.stub.calls) {
+    expect(c.url.pathname).toMatch(/\/123$/);
+    expect(c.url.searchParams.has('image')).toBe(false);
+  }
   await expect(exec(h, 'simkl_get_profile', { action: 'settings', user_id: 123 })).rejects.toThrow(/signed-in/);
   expect(JSON.stringify(await exec(h, 'simkl_get_lists', { action: 'user_lists', username: 'unknown' }))).toMatch(/validation failed/i);
   expect(JSON.stringify(await exec(h, 'simkl_get_profile', { action: 'recent', username: 'unknown' }))).toMatch(/validation failed/i);
-  expect(h.ops()).toHaveLength(2);
+  expect(h.ops()).toHaveLength(3);
 });

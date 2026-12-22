@@ -197,7 +197,7 @@ Oshi offers eight lookup tools and four interactive views. The write addresses a
 | `simkl_get_watch_history` | Find what you watched today, yesterday or between two dates in your timezone. |
 | `simkl_get_library` | Use `action: items` with `ids` to check up to 50 titles at once. Show your library by type and status, what changed recently, your ratings, paused playbacks, and what others rated. |
 | `simkl_get_lists` | Show your lists and what is in them. |
-| `simkl_get_profile` | Show your account settings. For a public profile, pass a numeric `user_id` to get statistics, the latest title (`recent`) or its image (`recent_cover`). |
+| `simkl_get_profile` | Show your account settings. For a public profile, pass a numeric `user_id` to get statistics, the latest title (`recent`) or the title together with its poster or fanart (`recent_cover`). |
 
 Simkl does not offer a username lookup, a following feed or a friend’s full history through these endpoints. Ask for the numeric ID instead of guessing.
 

@@ -56,7 +56,7 @@ export function defaultResponse(op: EndpointKey, c: Call): Response {
     case 'GET /redirect':
       return new Response(null, { status: 302, headers: { location: 'https://simkl.com/movies/53536/the-dark-knight' } });
     case 'GET /users/recently-watched-background/{user_id}':
-      return new Response(null, { status: 302, headers: { location: 'https://simkl.in/posters/12/123_m.jpg' } });
+      return json(200, { id: 123, title: 'Film', poster: '12/123', fanart: '12/banner', url: 'https://simkl.com/movies/123/film' });
     case 'GET /movies/{id}':
       return json(200, { ...media('movie', 53536), type: 'movie' });
     case 'GET /tv/{id}':

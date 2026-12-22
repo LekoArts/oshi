@@ -125,6 +125,19 @@ export function paginate<T>(items: T[], page = 1, limit = 50): { page: T[]; next
   return { page: items.slice(start, start + limit), next_page: start + limit < items.length ? page + 1 : null };
 }
 
+export function schedulePage<T>(entries: T[], input: { page?: number; limit?: number; detail?: string }, category: (entry: T) => string, allowOverview = true) {
+  if (!allowOverview || input.page || input.limit || input.detail === 'full' || entries.length <= 15) {
+    return { ...paginate(entries, input.page, input.limit), overview: false as const };
+  }
+  const counts = { tv: 0, anime: 0, movies: 0 };
+  const page = entries.filter(entry => {
+    const type = category(entry);
+    if (type !== 'tv' && type !== 'anime' && type !== 'movies') return false;
+    return ++counts[type] <= 5;
+  });
+  return { page, overview: true as const, counts, total: entries.length };
+}
+
 /** Strips control characters and newlines from Simkl strings shown in text content, capped at `max` chars. */
 export function clean(value: unknown, max = 120): string {
   const s = String(value ?? '')
@@ -174,6 +187,7 @@ function itemLine(x: unknown): string {
   }
   if (x.status) parts.push(clean(x.status, 20));
   if (typeof x.user_rating === 'number') parts.push(`rated ${x.user_rating}/10`);
+  else if (x.user_rating === null && x.library_type) parts.push('unrated');
   if (x.watched_at) parts.push(clean(x.watched_at, 32));
   else if (x.last_watched_at) parts.push(`last watched ${clean(x.last_watched_at, 32)}`);
   if (x.date) parts.push(clean(x.date, 30));

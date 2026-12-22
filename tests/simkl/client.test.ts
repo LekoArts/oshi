@@ -125,6 +125,18 @@ describe('SimklClient request shape', () => {
     expect(r).toEqual({ location: 'https://simkl.com/tv/11121/breaking-bad?s=2' });
   });
 
+  it('isolates dated airing caches by user and never reuses a relative day', async () => {
+    const { c, calls } = client(() => json(200, []));
+    const get = (simklUserId: number, date?: string) => drive(c.request('GET /tv/airing', { simklUserId, accessToken: TOKEN, params: { date } }));
+    for (const id of [1, 1, 2]) await get(id, '23-12-2026');
+    expect(calls).toHaveLength(2);
+    for (const date of [undefined, 'today', 'tomorrow']) {
+      await get(1, date);
+      await get(1, date);
+    }
+    expect(calls).toHaveLength(8);
+  });
+
   it('caches cached-endpoint responses by URL', async () => {
     const { c, calls } = client(() => json(200, { title: 'Heat', ids: { simkl: 53536 } }));
     const a = await drive(c.request('GET /movies/{id}', { params: { id: 53536 } }));

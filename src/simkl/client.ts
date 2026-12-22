@@ -237,8 +237,11 @@ export class SimklClient {
     const init: RequestInit = { method: ep.method, headers, body, redirect: ep.redirect ? 'manual' : 'follow' };
 
     const exempt = ep.rateClass === 'cached' || ep.rateClass === 'cdn';
-    const cacheable = exempt && ep.method === 'GET' && options.cache !== false;
-    const cacheKey = url.toString();
+    // Relative dates use Simkl's day boundary, so only cache absolute schedules.
+    const airing = (ep.path === '/tv/airing' || ep.path === '/anime/airing') && options.simklUserId !== undefined &&
+      !!options.accessToken && /^\d{2}-\d{2}-\d{4}$/.test(url.searchParams.get('date') ?? '');
+    const cacheable = (exempt || airing) && ep.method === 'GET' && options.cache !== false;
+    const cacheKey = airing ? `airing:${options.simklUserId}:${url}` : url.toString();
     if (cacheable) {
       const hit = this.cache.get(cacheKey);
       if (hit !== undefined) {
@@ -330,7 +333,7 @@ export class SimklClient {
           if (ep.semantics === 'write') throw new SimklUncertainOutcomeError(op);
           throw new SimklApiError(res.status, 'invalid_response', op);
         }
-        if (cacheable) this.cache.set(cacheKey, text || 'null', ep.path.startsWith('/calendar') ? CALENDAR_TTL_MS : CATALOG_TTL_MS);
+        if (cacheable) this.cache.set(cacheKey, text || 'null', airing || ep.path.startsWith('/calendar') ? CALENDAR_TTL_MS : CATALOG_TTL_MS);
         return (ep.redirect ? { location: null, ...(value as object) } : value) as T;
       }
 
